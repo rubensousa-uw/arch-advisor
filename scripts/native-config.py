@@ -23,7 +23,7 @@ def read_object(path):
     return data
 
 
-def effective(config_path, lane=None):
+def base_config(config_path, lane=None):
     config = read_object(config_path)
     # Preserve deliberately scoped/explicit lane overrides. Native user choices
     # take precedence over legacy user preferences and the shipped defaults.
@@ -63,6 +63,27 @@ def effective(config_path, lane=None):
             entry['default_effort'] = None if effort == 'inherit' else effort
         if selected != 'default' or effort != 'default':
             entry['_native_options_source'] = str(settings_path)
+    return config
+
+
+def effective(config_path, lane=None):
+    config = base_config(config_path, lane)
+    path = Path.cwd() / '.arch-advisor/claude-categories.json'
+    if os.environ.get('ARCH_ADVISOR_CONFIG') or not path.exists():
+        return config
+    context = os.environ.get('ARCH_ADVISOR_TASK_CLASS', 'general')
+    overrides = read_object(path).get(context, {})
+    if not isinstance(overrides, dict):
+        raise ValueError('Invalid category')
+    for key, patch in overrides.items():
+        if key not in PREFIXES or not isinstance(patch, dict) or set(patch) != {'model', 'default_effort'}:
+            raise ValueError('Invalid lane override')
+        entry = config['lanes'][key]
+        if not isinstance(patch['model'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}', patch['model']):
+            raise ValueError('Invalid category model')
+        if patch['default_effort'] is not None and patch['default_effort'] not in entry.get('efforts', []):
+            raise ValueError('Invalid category effort')
+        entry.update(patch, _native_options_source=str(path))
     return config
 
 

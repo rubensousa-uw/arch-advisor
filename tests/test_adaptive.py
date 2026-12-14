@@ -71,6 +71,46 @@ class AdaptiveTests(unittest.TestCase):
         with patch.object(adaptive, 'availability', return_value=(self.allowed, [])):
             return adaptive.propose(self.args)
 
+    def test_equal_perfect_results_need_sufficient_evidence_and_never_auto_apply(self):
+        self.args.quality_margin = None
+        for n in (10, 30):
+            for _ in range(n):
+                self.record(outcome="accepted", duration_seconds=100)
+                self.record(self.new, outcome="accepted", duration_seconds=10)
+            if n == 10:
+                self.assertEqual(self.propose()["suggestions"], [])
+        self.run_cli("auto-adjust", "enable", "--acknowledge")
+        with contextlib.redirect_stderr(io.StringIO()):
+            report = self.propose()
+            self.assertNotIn("auto_applied", report)
+            self.assertEqual(report["suggestions"][0]["to"], self.new)
+            self.args.quality_margin = 0
+            self.assertEqual(self.propose()["suggestions"], [])
+
+    def test_category_routing_and_revision_isolation_both_hosts(self):
+        for host in ("codex", "claude"):
+            self.args.host = host
+            self.args.context = "python"
+            old = adaptive.current(self.work, host, "routine")
+            original = dict(old, effort="low")
+            for i in range(12):
+                self.record(original, "rejected", context="python")
+                self.record(self.new, "accepted", context="python")
+            proposal, = self.propose()["suggestions"]
+            self.assertEqual(proposal["from"], original)
+            self.assertEqual(proposal["reason"], "higher_acceptance")
+            self.record(role="second-opinion", context="python")
+            self.record(context="js")
+            adaptive.accept(self.args, proposal["id"], self.allowed)
+            self.assertEqual(adaptive.current(self.work, host, "routine", "python"), self.new)
+            self.assertEqual(adaptive.current(self.work, host, "routine", "js"), old)
+            self.assertEqual(adaptive.current(self.work, host, "routine"), old)
+            self.args.id, self.args.action = proposal["id"], "undo"
+            adaptive.decide(self.args)
+            self.assertEqual(adaptive.current(self.work, host, "routine", "python"), old)
+            self.args.action = "reopen"
+            self.assertEqual(adaptive.decide(self.args)["status"], "pending")
+
     def test_zero_exit_is_unknown_and_raw_content_refused(self):
         self.record()
         self.assertEqual(self.observations()[0]['outcome'], 'unknown')

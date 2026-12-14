@@ -4,11 +4,42 @@ Use AA to shortlist models before you have local evidence. Use `adaptive` to
 compare what actually worked in this project, role and task class. Neither
 approach proves an account's entitlement or remaining subscription quota.
 
-The feature collects numeric metadata from the plugin's routine, complex and
-second-opinion CLI executions. It does not install global session hooks. Session,
-verification and OpenCode work can be recorded explicitly or wrapped with
-`capture`. All five roles participate in personal comparisons. The host
-(`claude` or `codex`) separates histories and project configuration targets.
+## Automatic collection in both hosts
+
+Restart Claude Code after updating. In Codex, review the plugin hooks under
+`/hooks` or Settings → Hooks and open a fresh thread. See the
+[Codex hook trust rules](https://developers.openai.com/codex/hooks/) and
+[Claude Code lifecycle](https://code.claude.com/docs/en/hooks). The plugin
+does not edit global trust settings. Set `ARCH_ADVISOR_TELEMETRY=0` before
+launch to disable automatic collection.
+
+Run `python3 /path/to/plugin/scripts/adaptive.py report` in a project for a
+30-day offline summary by host, role and class. Hooks measure wall time between
+UserPromptSubmit and Stop, including waits. They use local transcript metadata
+for the effective model, effort and token counts when present. Codex uses the
+current turn ID and its last cumulative turn counter. Claude uses new assistant
+messages in the same session and counts each message ID once. Unavailable
+metrics stay unknown. Mixed-model turns, interruptions and failures are skipped.
+A missing effort excludes direct turns from model/effort advice. Plugin CLI
+workers use their own collector and suppress nested session hooks.
+
+Direct classes use a short local Portuguese/English prefix heuristic, optionally
+including a named programming language. For example, `corrige ... Python` maps to
+`routine/direct-implementation-python`. Other requests may fall into
+`session/direct-general`. Review the grouping before drawing conclusions.
+The collector retains no prompt, answer, transcript path or code. Session IDs
+are hashed. It runs offline with no additional inference. Host versions and
+transcript delays can affect availability. External CLI work still needs capture.
+
+An explicit standalone reply within 24 hours in the same session can assess
+the preceding turn. Examples include `funcionou`, `resolvido`, ✅, `não funcionou`,
+`não resolveu` and ❌. Existing manual checks take precedence. No reply is
+required for measurement. Silence and a successful command do not confirm
+quality. With ten complete turns per option, timing can flag a faster alternative
+for evaluation only. The hook checks for a timing notice every ten combined
+samples. Verified feedback can surface a change immediately. These offline
+comparisons use observed IDs and saved subscriptions. Confirm current access
+before switching. Direct suggestions always require manual model selection.
 
 ## Start collecting and verify outcomes
 
@@ -48,7 +79,12 @@ The orchestration coordinator records feedback after checking the result. Each f
 
 For the selected provider, model and effort, feedback reports verified acceptances, retries, and mean duration from the first assessed task. Within the same role, class, project and host it compares the ten latest assessed tasks by last attempt time with the ten immediately before them, all within 30 days. Unknown outcomes are counted separately. Directional signals use non-overlapping 95% Wilson intervals for acceptance and a bootstrap interval for elapsed time. These rolling observations can reflect a changing mix of tasks. Review the counts even when a difference is inconclusive. Monitoring uses just the chosen model.
 
-Feedback includes a category recommendation. A detected decline in the reference model’s acceptance or speed triggers a comparison of the latest ten assessed tasks per option in this class. Otherwise it uses up to 30 days of assessed work. An alternative qualifies under the existing time-saving policy or when its acceptance is demonstrably higher and the lower bound on time saved is at least zero. Among qualifying pending proposals, the strongest acceptance lower bound wins, with the savings lower bound breaking ties. If only the reference model has enough data and it declines, the advice is to evaluate an alternative; no untried model is reported as a proven upgrade. Applying a supported proposal manually changes the project’s lane default across task classes.
+Feedback includes a category recommendation. A detected decline in the reference model’s acceptance or speed triggers a comparison of the latest ten assessed tasks per option in this class. Otherwise it uses up to 30 days of assessed work. An alternative qualifies under the existing time-saving policy or when its acceptance is demonstrably higher and the lower bound on time saved is at least zero. Among qualifying pending proposals, the strongest acceptance lower bound wins, with the savings lower bound breaking ties. If only the reference model has enough data and it declines, the advice is to evaluate an alternative; no untried model is reported as a proven upgrade. Applying a supported proposal affects only that project, host, role and class.
+Pass the same `--context` to Codex run, opinion or show and to Claude run-lane.sh,
+or set `ARCH_ADVISOR_TASK_CLASS`. Per-task effort overrides still take priority.
+If the configured effort lacks enough samples, the latest eligible effort of
+the same provider and model serves as the reference. Acceptance rechecks the
+original configured setting. Unrelated roles and classes do not expire a proposal.
 
 ## Suggest, accept, reject, undo
 
@@ -77,15 +113,15 @@ suggestion list is valid: inspect missing outcomes, insufficient samples and
 uncertainty instead of forcing a change. No AA key is needed for personal analysis.
 
 Acceptance rechecks the evidence, current configuration and current selected
-catalog; proposals expire after 24 hours. New evidence requires `suggest` again.
+catalog; proposals expire after 24 hours. New evidence in that category requires `suggest` again.
 Rejection stays recorded for that model pair, role, class and metric until you
 `reopen`. Acceptance changes only `.arch-advisor/codex.json` (Codex host) or
-`.arch-advisor/lanes.json` (Claude host), preserving other lane settings. Explicit
+`.arch-advisor/claude-categories.json` (Claude host), preserving other lane settings. Explicit
 configuration overrides and symlinks are refused. Configuration writes are atomic;
 undo refuses to overwrite subsequent edits. Keep generated project preferences
 out of version control unless you intend to share them.
 
-Session and verification have no configurable native lane. Supply `--current
+Session and verification have no configurable native lane. By default the reference is the most recently used eligible option. Optionally supply `--current
 current.json` when suggesting those roles, with e.g.:
 
 ```json
@@ -112,18 +148,22 @@ options meeting the sample and measurement requirements below.
 
 - At least 10 assessed tasks per option in the last 30 days, within the same
   project, role and task class; every task must have the selected resource metric.
-- A conservative acceptance-rate comparison: the candidate's Wilson lower bound
-  minus the current option's upper bound must be at least `-quality_margin`.
-- A positive lower bound on resource savings from 1,000 deterministic bootstrap
-  resamples. Quality intervals and savings intervals adjust for option count.
+- For a resource saving, require at least equal observed acceptance and a
+  positive lower bound on savings across 1,000 deterministic bootstrap resamples.
+  The candidate Wilson lower bound minus the baseline upper bound must be at
+  least `-quality_margin`. When both have perfect acceptance use the exact
+  one-sided binomial lower limit against 100% baseline acceptance. Adjust for
+  eligible option count. A significantly better acceptance rate can also qualify
+  when the resource saving lower bound is nonnegative.
 
-Defaults are 95% nominal confidence and zero tolerated quality loss. They are
-**policy defaults, not empirically calibrated constants or a guarantee**. Configure
-`--min-samples`, `--days`, `--confidence` and `--quality-margin` explicitly. For
-example, `--quality-margin 0.03` permits at most a three-percentage-point loss
-under that interval criterion; it is never silently inferred. Equal small samples
-of all-successful tasks generally cannot establish strict noninferiority, even
-when one model is cheaper. Ten tasks are only an eligibility floor.
+Default nominal confidence is 95%. Advice allows uncertainty of 10 percentage
+points for routine tasks and 5 for other roles. With two options at 40/40, the
+lower bound on the acceptance difference is about −8.8 points. This can support
+routine advice with clear savings. Two sets of 10/10 cannot. Use
+`--quality-margin 0` for strict comparisons. The optional auto-adjust mode
+requires a nonnegative quality bound and exact configured baseline even if a
+looser margin is selected for advice. Other controls include `--min-samples`,
+`--days` and `--confidence`.
 
 This is a conservative observational screen, not a trained router or a causal
 experiment. Task difficulty, test quality, correlated work, repeated analyses

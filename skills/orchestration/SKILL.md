@@ -134,5 +134,7 @@ accepted|rejected|unknown --evidence <short-test-or-review-reference>`.
 Never infer acceptance from exit code 0 or the implementer's report alone. Correct
 feedback when later evidence reveals a regression. The feedback command returns the updated 30-day performance summary. Check the selected model’s `trend` even when there is only one model. Surface a change in verified acceptance or duration with both counts and mean times. Report repeated verified failures even when the trend is inconclusive; describe limited samples as such. Use the chosen reviewer for the next task unless the user selects another. Read `performance.recommendation` for the role and task class. For `recommend_change`, report the recommended model and effort, the current choice, and the verified acceptance counts and mean durations in the matching proposal. Mention the category and comparison window. For `evaluate_alternative`, explain the observed regression and the need for comparative evidence. For `collect` or `keep`, continue using the selected model. Disclose unavailable comparisons. Session and verification suggestions require recorded observations and manual selection. For personal Pareto suggestions
 and user-approved changes use `adaptive-models`; do not change models as part of
-recording outcomes. Session and verifier collection requires explicit capture or
-import; no global hooks are installed.
+recording outcomes. Trusted plugin hooks measure ordinary direct turns, including verification requests.
+Use `report` for offline category summaries. Direct turns are separate from delegated
+lanes. Never count them again using capture. Standalone external verifiers still
+need capture or import.

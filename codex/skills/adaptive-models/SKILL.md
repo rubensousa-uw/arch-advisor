@@ -8,7 +8,8 @@ library and local SQLite; no inference or AA key is needed. Read
 `../../ADAPTIVE.md` for commands, evidence policy and collection limits.
 
 1. Reuse the user's active subscriptions and target project; ask only if unknown.
-   Run `history` and `suggest --role ROLE --context CLASS --providers ...` with
+   Start with the offline `report` for all categories. Treat timing-only signals as
+   candidates to evaluate. Run `history` and `suggest --role ROLE --context CLASS --providers ...` with
    `--cd PROJECT` before the subcommand. Available roles are session, routine,
    complex, second-opinion and verification. Keep the same task class; do not pool
    unrelated work to manufacture sufficient samples. Use the user's actual
@@ -23,7 +24,7 @@ library and local SQLite; no inference or AA key is needed. Read
    benchmark starting point, never as fabricated local evidence.
 4. Default mode makes no changes. Run `accept ID` or `reject ID` only for the user's
    decision on that concrete proposal (or their explicitly enabled auto-adjust
-   policy). Accepted supported changes are project-scoped; unsupported/session
+   policy). Accepted supported changes are scoped to the project and task class; unsupported/session
    routes are recorded as accepted-manual without changing execution settings.
    `undo ID` restores an applied change only if the file has not since changed.
 5. Record outcomes with `feedback TASK_ID accepted|rejected|unknown --evidence REF`
@@ -33,6 +34,7 @@ library and local SQLite; no inference or AA key is needed. Read
 
 Tokens and API-price estimates are not subscription quota. Use only the same
 provider/plan/unit key for quota comparisons. Default 10 samples, 30 days, 95%
-confidence and zero tolerated acceptance-rate loss are conservative policy
-settings, not learned truths; don't weaken them merely to obtain a suggestion.
-No hidden exploration calls, session hooks or scheduled background changes.
+confidence. Advice allows uncertainty up to 10 points for routine and 5 for
+other roles with no lower observed acceptance. Use `--quality-margin 0` for
+strict comparison. Hooks run locally and never switch models. Do not start
+exploration calls or change settings merely to collect evidence.

@@ -85,7 +85,16 @@ def load_user():
     return validate(merge(defaults, saved)), saved
 
 
-def effective(workspace):
+def project_config(config, data, context):
+    patch = dict(data)
+    categories = patch.pop("categories", {})
+    if not isinstance(categories, dict):
+        raise ConfigError("categories must be an object")
+    base = validate(merge(config, patch))
+    return validate(merge(base, categories.get(context, {})))
+
+
+def effective(workspace, context=None):
     config, _ = load_user()
     sources = [str(DEFAULTS)]
     if user_path().exists():
@@ -97,7 +106,7 @@ def effective(workspace):
         path = Path(explicit).expanduser()
         paths.append(path if path.is_absolute() else workspace / path)
     for path in paths:
-        config = validate(merge(config, read_json(path)))
+        config = project_config(config, read_json(path), context or os.environ.get("ARCH_ADVISOR_TASK_CLASS", "general"))
         sources.append(str(path))
     return config, sources
 
@@ -306,6 +315,7 @@ def stop_process(process):
 def execute(argv, workspace, prompt, timeout):
     try:
         process = subprocess.Popen(argv, cwd=workspace, stdin=subprocess.PIPE,
+                                   env={**os.environ, "ARCH_ADVISOR_NESTED": "1"},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, start_new_session=(os.name == "posix"))
     except OSError as error:
@@ -426,6 +436,7 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     display = sub.add_parser("show", help="Show effective settings without model calls")
     display.add_argument("--cd", default=os.getcwd())
+    display.add_argument("--context")
     display.add_argument("--json", action="store_true")
     sub.add_parser("configure", help="Open local selection lists; no model calls")
     sub.add_parser("adaptive", help="Local history, personal Pareto and accept/reject changes (adaptive --help)")
@@ -461,7 +472,7 @@ def main():
         workspace = Path(args.cd).expanduser().resolve()
         if not workspace.is_dir():
             raise ConfigError(f"Workspace does not exist: {workspace}")
-        config, sources = effective(workspace)
+        config, sources = effective(workspace, args.context)
         if args.action == "show":
             show(config, sources, args.json)
             return 0

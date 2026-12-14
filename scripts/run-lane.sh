@@ -10,11 +10,12 @@ shift
 WORKSPACE=""; SANDBOX=""; EFFORT=""; FINAL=""; DRY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --cd|--sandbox|--effort|--output-last-message)
+    --cd|--sandbox|--effort|--context|--output-last-message)
       [ "$#" -ge 2 ] && [ -n "$2" ] || die "Missing value for $1"
       case "$1" in
         --cd) WORKSPACE="$2" ;;
         --sandbox) SANDBOX="$2" ;;
+        --context) export ARCH_ADVISOR_TASK_CLASS="$2" ;;
         --effort) EFFORT="$2" ;;
         --output-last-message) FINAL="$2" ;;
       esac

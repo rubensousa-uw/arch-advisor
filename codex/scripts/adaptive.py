@@ -2,7 +2,7 @@
 """Local task evidence, personal Pareto frontiers and reviewable project changes."""
 import argparse
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -86,7 +86,7 @@ def valid_number(value, label):
     return value
 
 
-def record(workspace, host, value):
+def record(workspace, host, value, *, connection=None):
     allowed = {"id", "task_id", "role", "context", "provider", "model", "effort", "exit_code",
                "duration_seconds", "tokens", "api_cost_usd", "quota_units", "quota_key", "usage_source"}
     if not isinstance(value, dict) or set(value) - allowed:
@@ -112,7 +112,7 @@ def record(workspace, host, value):
         row["quota_key"] = None
     row["usage_source"] = valid_text(row.get("usage_source", "manual"), "usage source")
     scope = scope_id(workspace, host)
-    with connect() as db:
+    with (nullcontext(connection) if connection is not None else connect()) as db:
         previous = db.execute("SELECT payload FROM runs WHERE scope=? AND task_id=? LIMIT 1", (scope, row["task_id"])).fetchone()
         if previous:
             first = json.loads(previous[0])
@@ -208,7 +208,8 @@ def capture(args):
     if not argv:
         raise AdaptiveError("capture requires a command after --")
     started, usage = time.monotonic(), Usage()
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+    process = subprocess.Popen(argv, env={**os.environ, "ARCH_ADVISOR_NESTED": "1"},
+                               stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
     previous = {}
     def forward(sig, frame):
         try:
@@ -238,7 +239,7 @@ def option(row):
     return {key: row.get(key) for key in ("provider", "model", "effort")}
 
 
-def tasks(db, scope, days):
+def tasks(db, scope, days, role=None, context=None):
     raw = db.execute("SELECT * FROM runs WHERE scope=? ORDER BY created,id", (scope,)).fetchall()
     outcomes = {r["task_id"]: dict(r) for r in db.execute("SELECT * FROM outcomes WHERE scope=?", (scope,))}
     grouped = defaultdict(list)
@@ -250,7 +251,9 @@ def tasks(db, scope, days):
             continue
         rows = [r for _, r in attempts]
         first, outcome = rows[0], outcomes.get(task_id, {})
-        task = {"task_id": task_id, "role": first["role"], "context": first["context"],
+        if role is not None and (first["role"], first["context"]) != (role, context):
+            continue
+        task = {"task_id": task_id, "exit_code": rows[-1]["exit_code"], "source": first["usage_source"], "role": first["role"], "context": first["context"],
                 "option": option(first), "attempts": len(rows), "outcome": outcome.get("outcome", "unknown"),
                 "evidence": outcome.get("evidence"), "last_attempt_at": attempts[-1][0]}
         for metric in METRICS:
@@ -260,7 +263,7 @@ def tasks(db, scope, days):
         if task["quota_key"] is None:
             task["quota_units"] = None
         result.append(task)
-    revision = digest([[dict(r) for r in raw], outcomes, result])
+    revision = digest([[grouped[t["task_id"]], outcomes.get(t["task_id"])] for t in result])
     return result, revision
 
 
@@ -280,6 +283,8 @@ def analyze(task_rows, role, context, metric, quota_key, min_samples, confidence
         if task["outcome"] == "unknown":
             unknown += 1
             continue
+        if task.get("source") == "hook" and task["option"]["effort"] is None:
+            continue  # Unresolved effort cannot support a model+effort recommendation.
         groups[json.dumps(task["option"], sort_keys=True)].append(task)
     summaries = []
     for key, rows in sorted(groups.items()):
@@ -288,6 +293,7 @@ def analyze(task_rows, role, context, metric, quota_key, min_samples, confidence
                  (metric != "quota_units" or r["quota_key"] == quota_key)]
         summaries.append({"option": json.loads(key), "tasks": n, "accepted": success,
                           "acceptance_rate": success / n,
+                          "first_pass_accepted": sum(r["attempts"] == 1 and r["outcome"] == "accepted" for r in rows),
                           "mean_resource": mean(costs) if len(costs) == n else None,
                           "resource_per_accepted_task": sum(costs) / success if success and len(costs) == n else None,
                           "attempts": sum(r["attempts"] for r in rows), "samples": costs,
@@ -337,7 +343,7 @@ def performance_trend(observations, task):
     return trend
 
 
-def feedback_summary(workspace, host, task_id, parser):
+def feedback_summary(workspace, host, task_id, parser, *, local=False):
     with connect() as db:
         observations, _ = tasks(db, scope_id(workspace, host), 30)
     task = next((o for o in observations if o["task_id"] == task_id), None)
@@ -345,21 +351,23 @@ def feedback_summary(workspace, host, task_id, parser):
         return {"status": "outside-30-day-window"}
     groups, eligible, unknown = analyze(observations, task["role"], task["context"],
                                         "duration_seconds", None, 10, .95)
-    fields = ("option", "tasks", "accepted", "attempts", "mean_resource", "resource_per_accepted_task")
+    fields = ("option", "tasks", "accepted", "attempts", "first_pass_accepted", "mean_resource", "resource_per_accepted_task")
     summary = {"role": task["role"], "context": task["context"], "window_days": 30,
             "metric": "duration_seconds", "unknown_outcomes": unknown,
             "options": [{k: g[k] for k in fields} for g in groups],
             "ready_to_compare": len(eligible) >= 2, "trend": performance_trend(observations, task)}
     decision = {"role": task["role"], "context": task["context"], "from": task["option"], "action": "collect"}
     summary["recommendation"] = decision
+    summary["availability"] = "observed" if local else "catalog"
     if summary["trend"].get("acceptance") == "lower" or summary["trend"].get("time") == "slower":
         decision["action"] = "evaluate_alternative"
     if summary["ready_to_compare"]:
         args = parser.parse_args(["--cd", str(workspace), "--host", host, "suggest",
                                   "--role", task["role"], "--context", task["context"], "--report-only"])
         try:
-            comparison = propose(args, feedback_task=task)
+            comparison = propose(args, local=local)
             summary["suggestions"] = comparison["suggestions"]
+            summary["ready_to_compare"] = comparison["can_compare"]
             decision["from"] = comparison["current"]
             decision["window"] = comparison["comparison_window"]
             if comparison["comparison_window"] == "latest_assessed_per_option":
@@ -387,13 +395,65 @@ def saving_interval(baseline, candidate, confidence, seed):
     return [values[int(tail * len(values))], values[min(len(values) - 1, int((1 - tail) * len(values)))]]
 
 
-def current(workspace, host, role):
-    if role not in ("routine", "complex", "second-opinion"):
+def timing_review(rows):
+    """Describe complete direct turns, even when quality is still unassessed."""
+    grouped = defaultdict(list)
+    for row in sorted(rows, key=lambda o: o["last_attempt_at"]):
+        if row["source"] == "hook" and row["exit_code"] == 0:
+            grouped[json.dumps(row["option"], sort_keys=True)].append(row)
+    result = {"observed": [], "action": "collect"}
+    eligible = []
+    for group in grouped.values():
+        tokens = [r["tokens"] for r in group if r["tokens"] is not None]
+        result["observed"].append(dict(option=group[-1]["option"], tasks=len(group),
+            mean_seconds=mean(r["duration_seconds"] for r in group), token_samples=len(tokens),
+            mean_tokens=mean(tokens) if tokens else None,
+            assessed=sum(r["outcome"] != "unknown" for r in group)))
+        if len(group) >= 10 and group[-1]["option"]["effort"] is not None:
+            eligible.append(group)
+    if len(eligible) < 2:
+        return result
+    baseline = max(eligible, key=lambda group: group[-1]["last_attempt_at"])
+    last = baseline[-1]
+    times = [r["duration_seconds"] for r in baseline]
+    for group in eligible:
+        if group is baseline or any(r["outcome"] == "rejected" for r in group):
+            continue
+        if all(sum(r["outcome"] != "unknown" for r in g) >= 10 for g in (baseline, group)):
+            continue  # Let the assessed comparison decide.
+        other = [r["duration_seconds"] for r in group]
+        if mean(other) >= mean(times):
+            continue
+        interval = saving_interval(times, other, 1 - .05 / len(eligible), digest([times, other]))
+        if interval[0] > result.get("saving_interval", [0])[0]:
+            result.update(action="evaluate_only", role=last["role"], context=last["context"],
+                          to=group[-1]["option"], samples=len(times)+len(other), saving_interval=interval)
+            result["from"] = last["option"]
+    return result
+
+
+def report(workspace, host, parser):
+    with connect() as db:
+        rows, _ = tasks(db, scope_id(workspace, host), 30)
+    categories = defaultdict(list)
+    for row in rows:
+        categories[row["role"], row["context"]].append(row)
+    result = []
+    for group in categories.values():
+        last = max(group, key=lambda r: r["last_attempt_at"])
+        summary = feedback_summary(workspace, host, last["task_id"], parser, local=True)
+        summary["timing"] = timing_review(group)
+        result.append(summary)
+    return {"host": host, "window_days": 30, "categories": result}
+
+
+def current(workspace, host, role, context="general"):
+    if context.startswith("direct-") or role not in ("routine", "complex", "second-opinion"):
         return None
     if host == "codex":
         import advisor
         try:
-            config, _ = advisor.effective(Path(workspace).resolve())
+            config, _ = advisor.effective(Path(workspace).resolve(), context)
             provider, model, effort, _ = advisor.selection(config, role)
         except advisor.ConfigError as error:
             raise AdaptiveError(str(error)) from None
@@ -404,6 +464,7 @@ def current(workspace, host, role):
     path = subprocess.run([str(scripts / "lane.sh"), "config-path"], cwd=workspace, capture_output=True, text=True, check=True).stdout.strip()
     key = "2nd-advisor" if role == "second-opinion" else role
     raw = subprocess.run([sys.executable, str(scripts / "native-config.py"), path, key], cwd=workspace,
+                         env={**os.environ, "ARCH_ADVISOR_TASK_CLASS": context},
                          capture_output=True, text=True, check=True)
     entry = json.loads(raw.stdout)["lanes"][key]
     return {"provider": "codex", "model": entry["model"], "effort": entry.get("default_effort")}
@@ -434,16 +495,30 @@ def supported(host, role, choice):
         choice["provider"] == "codex" or host == "codex" and role == "second-opinion" and choice["provider"] == "claude")
 
 
-def propose(args, *, feedback_task=None):
-    allowed, warnings = availability(args)
+def propose(args, *, local=False):
     scope = scope_id(args.cd, args.host)
+    margin = args.quality_margin
+    if margin is None:
+        margin = .10 if args.role == "routine" else .05
+    if not local:
+        allowed, warnings = availability(args)
     with connect() as db:
-        observations, revision = tasks(db, scope, args.days)
-        baseline_choice = current(args.cd, args.host, args.role)
-        if baseline_choice is None and feedback_task is not None:
-            latest = max((o for o in observations if o["role"] == args.role and o["context"] == args.context),
-                         key=lambda o: (o["last_attempt_at"], o["task_id"]), default=feedback_task)
-            baseline_choice = latest["option"]
+        observations, revision = tasks(db, scope, args.days, args.role, args.context)
+        if local:
+            # Hooks must remain offline. Only consider models actually seen on this host.
+            allowed = {(o["option"]["provider"], o["option"]["model"]) for o in observations}
+            import recommend
+            profile = recommend.profile_path()
+            if profile.exists():
+                try:
+                    providers = recommend.read_json(profile).get("providers")
+                except recommend.RecommendationError as error:
+                    raise AdaptiveError("Invalid local subscription profile") from error
+                if providers:
+                    allowed = {pair for pair in allowed if pair[0] in providers}
+            warnings = ["Observed locally. Check current availability before changing models."]
+        configured = current(args.cd, args.host, args.role, args.context)
+        baseline_choice = configured
         if getattr(args, "current", None):
             if baseline_choice is not None:
                 raise AdaptiveError("--current is only for roles without a configurable lane")
@@ -452,10 +527,21 @@ def propose(args, *, feedback_task=None):
                     or baseline_choice["provider"] not in PROVIDERS or baseline_choice["effort"] not in (None, *EFFORTS)):
                 raise AdaptiveError("--current must contain provider, model and effort")
             valid_text(baseline_choice["model"], "current model")
+        # Prefer an evidenced setting over an untested default or a one-off experiment.
+        if not getattr(args, "current", None):
+            _, supported_groups, _ = analyze(observations, args.role, args.context, args.metric,
+                                              args.quota_key, args.min_samples, args.confidence)
+            eligible_choices = [g["option"] for g in supported_groups]
+            if configured not in eligible_choices:
+                choices = [o for o in observations if (o["option"]["provider"], o["option"]["model"]) in allowed
+                           and (configured is None or all(o["option"][k] == configured[k] for k in ("provider", "model")))]
+                matching = [o for o in choices if o["option"] in eligible_choices]
+                if matching or (choices and configured is None):
+                    baseline_choice = max(matching or choices, key=lambda o: (o["last_attempt_at"], o["task_id"]))["option"]
         observations = [o for o in observations if (o["option"]["provider"], o["option"]["model"]) in allowed or o["option"] == baseline_choice]
         comparison_window = "all_assessed_in_window"
-        if feedback_task is not None:
-            trend = performance_trend(observations, dict(feedback_task, option=baseline_choice))
+        if baseline_choice is not None and args.metric == "duration_seconds":
+            trend = performance_trend(observations, dict(role=args.role, context=args.context, option=baseline_choice))
             if trend.get("acceptance") == "lower" or trend.get("time") == "slower":
                 recent = defaultdict(list)
                 for row in sorted(observations, key=lambda o: (o["last_attempt_at"], o["task_id"])):
@@ -472,22 +558,26 @@ def propose(args, *, feedback_task=None):
             if not baseline or choice == baseline_choice or (choice["provider"], choice["model"]) not in allowed:
                 continue
             quality_bound = candidate["quality_interval"][0] - baseline["quality_interval"][1]
+            if candidate["accepted"] == candidate["tasks"] and baseline["accepted"] == baseline["tasks"]:
+                # Exact one-sided binomial lower limit, against the worst case baseline of 1.
+                quality_bound = ((1 - args.confidence) / len(eligible)) ** (1 / candidate["tasks"]) - 1
             interval = saving_interval(baseline["samples"], candidate["samples"],
                                        1 - (1 - args.confidence) / len(eligible),
                                        digest([baseline["samples"], candidate["samples"]]))
-            faster = interval[0] > 0 and quality_bound >= -args.quality_margin
-            better_quality = feedback_task is not None and quality_bound > 0 and interval[0] >= 0
+            faster = (interval[0] > 0 and quality_bound >= -margin
+                      and candidate["acceptance_rate"] >= baseline["acceptance_rate"])
+            better_quality = quality_bound > 0 and interval[0] >= 0
             if not (faster or better_quality):
                 continue
             proposal_id = digest([scope, args.role, args.context, args.metric, args.quota_key, baseline_choice, choice])[:20]
             value = {"id": proposal_id, "host": args.host, "role": args.role, "context": args.context,
-                     "from": baseline_choice, "to": choice, "revision": revision, "days": args.days,
-                     "metric": args.metric, "quota_key": args.quota_key, "quality_margin": args.quality_margin,
+                     "from": baseline_choice, "configured": configured, "to": choice, "revision": revision, "days": args.days,
+                     "metric": args.metric, "quota_key": args.quota_key, "quality_margin": margin,
                      "reason": "resource_saving" if faster else "higher_acceptance", "comparison_window": comparison_window,
                      "confidence": args.confidence, "quality_difference_lower_bound": quality_bound,
                      "saving_interval": interval, "baseline": {k: v for k, v in baseline.items() if k != "samples"},
                      "candidate": {k: v for k, v in candidate.items() if k != "samples"},
-                     "route_supported": supported(args.host, args.role, choice), "generated_at": time.time()}
+                     "route_supported": configured is not None and supported(args.host, args.role, choice), "generated_at": time.time()}
             existing = db.execute("SELECT status FROM proposals WHERE id=?", (proposal_id,)).fetchone()
             status = existing[0] if existing else "pending"
             if status == "pending":
@@ -498,7 +588,7 @@ def propose(args, *, feedback_task=None):
         auto = bool(policy and policy[0])
     result = {"role": args.role, "context": args.context, "metric": args.metric,
               "min_samples": args.min_samples, "window_days": args.days,
-              "quality_margin": args.quality_margin, "confidence": args.confidence,
+              "quality_margin": margin, "confidence": args.confidence,
               "current": baseline_choice, "unknown_outcomes": unknown,
               "comparison_window": comparison_window, "can_compare": baseline is not None and len(eligible) >= 2,
               "options": [{k: v for k, v in g.items() if k != "samples"} for g in groups],
@@ -509,10 +599,11 @@ def propose(args, *, feedback_task=None):
                   "Missing outcomes/metrics stay unknown. Retried tasks are attributed to their initial option, including all attempt resources."]}
     if baseline_choice is None:
         result["warnings"].append("No configurable current lane: supply --current JSON to compare a manually selected model. Acceptance records manual advice only.")
-    if auto and not getattr(args, "report_only", False):
+    if auto and not local and not getattr(args, "report_only", False):
         print("WARNING: AUTO-ADJUST ENABLED for this project; qualifying supported changes may be applied now.", file=sys.stderr)
         # One change per analysis; never chain promotions from an old baseline.
-        pending = [p for p in suggestions if p["status"] == "pending" and p["route_supported"]]
+        pending = [p for p in suggestions if p["status"] == "pending" and p["route_supported"]
+                   and p["quality_difference_lower_bound"] >= 0 and p["from"] == p["configured"]]
         if pending and not args.catalog:
             winner = max(pending, key=lambda p: p["saving_interval"][0])
             result["auto_applied"] = accept(args, winner["id"], allowed)
@@ -533,42 +624,39 @@ def atomic_write(path, data):
             os.unlink(tmp)
 
 
-def change_project(workspace, host, role, choice):
+def change_project(workspace, host, role, choice, context="general"):
     if not supported(host, role, choice):
         raise AdaptiveError("This provider/role has no execution route; apply the suggestion manually")
     if os.environ.get("ARCH_ADVISOR_CONFIG") or os.environ.get("ARCH_ADVISOR_CODEX_CONFIG"):
         raise AdaptiveError("Explicit configuration override is active; refusing to write an ineffective project preference")
-    target = Path(workspace).resolve() / ".arch-advisor" / ("codex.json" if host == "codex" else "lanes.json")
+    target = Path(workspace).resolve() / ".arch-advisor" / ("codex.json" if host == "codex" else "claude-categories.json")
     if target.is_symlink() or target.parent.is_symlink():
         raise AdaptiveError("Refusing to replace a symlinked project configuration")
     before = target.read_text() if target.exists() else None
     data = json.loads(before) if before is not None else {}
     if host == "codex":
         import advisor
-        lane = data.setdefault("lanes", {}).setdefault(role, {})
+        patch = data.setdefault("categories", {}).setdefault(context, {})
+        lane = patch.setdefault("lanes", {}).setdefault(role, {})
         if role == "second-opinion":
             lane["provider"] = choice["provider"]
             lane = lane.setdefault(choice["provider"], {})
         lane.update(model=choice["model"], effort=choice["effort"])
         try:
             config, _ = advisor.load_user()
-            advisor.validate(advisor.merge(config, data))
+            advisor.project_config(config, data, context)
         except advisor.ConfigError as error:
             raise AdaptiveError(str(error)) from None
     else:
-        if before is None:
-            scripts = ROOT.parent / "scripts"
-            path = subprocess.run([str(scripts / "lane.sh"), "config-path"], cwd=workspace, capture_output=True, text=True, check=True).stdout.strip()
-            raw = subprocess.run([sys.executable, str(scripts / "native-config.py"), path], cwd=workspace,
-                                 capture_output=True, text=True, check=True)
-            data = json.loads(raw.stdout)
-            for entry in data["lanes"].values():
-                entry.pop("_native_options_source", None)
+        scripts = ROOT.parent / "scripts"
+        path = subprocess.run([str(scripts / "lane.sh"), "config-path"], cwd=workspace,
+                              capture_output=True, text=True, check=True).stdout.strip()
         key = "2nd-advisor" if role == "second-opinion" else role
-        lane = data["lanes"][key]
+        lane = json.loads(Path(path).read_text())["lanes"][key]
+        valid_text(choice["model"], "model")
         if choice["effort"] is not None and choice["effort"] not in (lane.get("efforts") or []):
             raise AdaptiveError("Suggested effort is not declared in this lane; update its allowlist explicitly")
-        lane.update(model=choice["model"], default_effort=choice["effort"])
+        data.setdefault(context, {})[key] = dict(model=choice["model"], default_effort=choice["effort"])
     after = json.dumps(data, indent=2) + "\n"
     atomic_write(target, after.encode())
     return {"before": before, "after_hash": digest(after), "filename": target.name}
@@ -583,10 +671,10 @@ def accept(args, proposal_id, allowed=None):
         if not stored or stored["status"] != "pending":
             raise AdaptiveError("No pending proposal with this ID in this project/host")
         value = json.loads(stored["payload"])
-        _, revision = tasks(db, scope, value["days"])
-        if revision != value["revision"] or time.time() - value["generated_at"] > 86400:
+        _, revision = tasks(db, scope, value["days"], value["role"], value["context"])
+        if "configured" not in value or revision != value["revision"] or time.time() - value["generated_at"] > 86400:
             raise AdaptiveError("Evidence changed or proposal expired; run suggest again")
-        if value["role"] in ("routine", "complex", "second-opinion") and current(args.cd, args.host, value["role"]) != value["from"]:
+        if current(args.cd, args.host, value["role"], value["context"]) != value["configured"]:
             raise AdaptiveError("Current lane changed since the suggestion; run suggest again")
         if (value["to"]["provider"], value["to"]["model"]) not in allowed:
             raise AdaptiveError("Suggested model is no longer in the selected available catalog")
@@ -594,7 +682,7 @@ def accept(args, proposal_id, allowed=None):
             db.execute("UPDATE proposals SET status='accepted-manual',updated=? WHERE id=?", (time.time(), proposal_id))
             return {"id": proposal_id, "status": "accepted-manual", "to": value["to"],
                     "instruction": "No configuration changed. Select this model/effort manually in the target application."}
-        value["application"] = change_project(args.cd, args.host, value["role"], value["to"])
+        value["application"] = change_project(args.cd, args.host, value["role"], value["to"], value["context"])
         try:
             db.execute("UPDATE proposals SET status='accepted',payload=?,updated=? WHERE id=?", (json.dumps(value), time.time(), proposal_id))
             db.commit()
@@ -630,14 +718,14 @@ def decide(args):
                 atomic_write(target, application["before"].encode())
             status = "undone"
         else:
-            if row["status"] not in ("pending", "rejected"):
+            if row["status"] not in ("pending", "rejected") and not (row["status"] == "undone" and args.action == "reopen"):
                 raise AdaptiveError("Only pending/rejected proposals can be rejected or reopened")
             status = "rejected" if args.action == "reject" else "pending"
         db.execute("UPDATE proposals SET status=?,updated=? WHERE id=?", (status, time.time(), args.id))
     return {"id": args.id, "status": status}
 
 
-def main(argv=None, default_host="codex"):
+def build_parser(default_host):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", choices=("claude", "codex"), default=default_host)
     parser.add_argument("--cd", type=Path, default=Path.cwd())
@@ -656,6 +744,7 @@ def main(argv=None, default_host="codex"):
     outcome.add_argument("task_id")
     outcome.add_argument("outcome", choices=("accepted", "rejected", "unknown"))
     outcome.add_argument("--evidence", required=True, help="Short local test/run/review reference, not raw output")
+    sub.add_parser("report", help="Offline timings and verified advice by category; never applies changes")
     listing = sub.add_parser("history")
     listing.add_argument("--days", type=int, default=30)
     suggestion = sub.add_parser("suggest", help="Personal frontier and evidence-backed change proposals")
@@ -667,8 +756,8 @@ def main(argv=None, default_host="codex"):
     suggestion.add_argument("--quota-key")
     suggestion.add_argument("--min-samples", type=int, default=10)
     suggestion.add_argument("--confidence", type=float, default=.95)
-    suggestion.add_argument("--quality-margin", type=float, default=0,
-                            help="Maximum tolerated acceptance-rate loss; default 0 (strict)")
+    suggestion.add_argument("--quality-margin", type=float,
+                            help="Uncertainty margin for advice only (routine .10, others .05). Use 0 for strict.")
     suggestion.add_argument("--days", type=int, default=30)
     acceptance = sub.add_parser("accept")
     acceptance.add_argument("id")
@@ -681,13 +770,20 @@ def main(argv=None, default_host="codex"):
     policy = sub.add_parser("auto-adjust", help="Off by default; enabled mode applies when suggest runs")
     policy.add_argument("mode", choices=("status", "enable", "disable"))
     policy.add_argument("--acknowledge", action="store_true")
+    return parser
+
+
+def main(argv=None, default_host="codex"):
+    parser = build_parser(default_host)
     args = parser.parse_args(argv)
     try:
         if not args.cd.is_dir():
             raise AdaptiveError("Workspace does not exist")
         if args.action == "capture":
             return capture(args)
-        if args.action == "record":
+        if args.action == "report":
+            value = report(args.cd, args.host, parser)
+        elif args.action == "record":
             value = record(args.cd, args.host, json.loads(args.file.read_text()))
         elif args.action == "feedback":
             feedback(args.cd, args.host, args.task_id, args.outcome, args.evidence)
@@ -700,7 +796,7 @@ def main(argv=None, default_host="codex"):
                 with connect() as db:
                     value = {"tasks": tasks(db, scope_id(args.cd, args.host), args.days)[0]}
             else:
-                if not 2 <= args.min_samples <= 100000 or not .8 <= args.confidence < 1 or not 0 <= args.quality_margin <= .2:
+                if not 2 <= args.min_samples <= 100000 or not .8 <= args.confidence < 1 or (args.quality_margin is not None and not 0 <= args.quality_margin <= .2):
                     raise AdaptiveError("Invalid evidence policy: min-samples >=2; confidence 0.8..<1; quality-margin 0..0.2")
                 if args.metric == "quota_units" and not args.quota_key:
                     raise AdaptiveError("quota_units requires --quota-key; different plan units must not be combined")
