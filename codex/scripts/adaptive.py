@@ -19,10 +19,15 @@ import tempfile
 import time
 import uuid
 
+import monitor
+import comparisons
+from classification import DIFFICULTIES, difficulty as infer_difficulty
+
 ROLES = ("session", "routine", "complex", "second-opinion", "verification")
 PROVIDERS = ("claude", "codex", "opencode")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 METRICS = ("duration_seconds", "tokens", "api_cost_usd", "quota_units")
+BREAKDOWN = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -52,7 +57,7 @@ def connect():
     os.chmod(path, 0o600)
     db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
-    db.executescript("""
+    db.executescript(monitor.SCHEMA + """
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, scope TEXT NOT NULL,
           task_id TEXT NOT NULL, created REAL NOT NULL, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outcomes (scope TEXT NOT NULL, task_id TEXT NOT NULL,
@@ -88,7 +93,7 @@ def valid_number(value, label):
 
 def record(workspace, host, value, *, connection=None):
     allowed = {"id", "task_id", "role", "context", "provider", "model", "effort", "exit_code",
-               "duration_seconds", "tokens", "api_cost_usd", "quota_units", "quota_key", "usage_source"}
+               "duration_seconds", "tokens", "api_cost_usd", "quota_units", "quota_key", "usage_source", "difficulty", "classifier", *BREAKDOWN}
     if not isinstance(value, dict) or set(value) - allowed:
         raise AdaptiveError("Record contains unknown fields; prompts, responses and code are not accepted")
     row = dict(value)
@@ -102,7 +107,11 @@ def record(workspace, host, value, *, connection=None):
         raise AdaptiveError("Invalid effort")
     if type(row.get("exit_code")) is not int or not 0 <= row["exit_code"] <= 255:
         raise AdaptiveError("Invalid exit code")
-    for key in METRICS:
+    row.setdefault("difficulty", "unknown" if row.get("usage_source") == "hook" else "standard")
+    row.setdefault("classifier", "explicit")
+    if row["difficulty"] not in DIFFICULTIES or row["classifier"] not in ("explicit", "rules-v1", "role"):
+        raise AdaptiveError("Invalid difficulty or classifier")
+    for key in (*METRICS, *BREAKDOWN):
         row[key] = valid_number(row.get(key), key)
     if row["duration_seconds"] is None:
         raise AdaptiveError("duration_seconds is required")
@@ -142,7 +151,7 @@ def feedback(workspace, host, task_id, outcome, evidence):
 class Usage:
     """Retain only numeric usage fields; discard all other provider output."""
     def __init__(self):
-        self.values = {"tokens": None, "api_cost_usd": None, "quota_units": None, "quota_key": None}
+        self.values = dict.fromkeys(("tokens", "api_cost_usd", "quota_units", "quota_key", *BREAKDOWN))
         self.incomplete = set()
 
     def feed(self, line, provider):
@@ -152,8 +161,17 @@ class Usage:
                 return
             usage = event.get("usage")
             if provider == "codex" and event.get("type") == "turn.completed" and isinstance(usage, dict):
+                # Codex includes cached input in input_tokens.
+                self.add("input_tokens", usage.get("input_tokens"))
+                self.add("output_tokens", usage.get("output_tokens"))
+                self.add("cache_read_tokens", usage.get("cached_input_tokens"))
+                self.add("cache_write_tokens", usage.get("cache_write_input_tokens"))
                 self.add("tokens", usage.get("input_tokens"), usage.get("output_tokens"))
             elif provider == "claude" and event.get("type") == "result" and isinstance(usage, dict):
+                self.add("input_tokens", usage.get("input_tokens"))
+                self.add("output_tokens", usage.get("output_tokens"))
+                self.add("cache_read_tokens", usage.get("cache_read_input_tokens", 0))
+                self.add("cache_write_tokens", usage.get("cache_creation_input_tokens", 0))
                 self.add("tokens", usage.get("input_tokens"), usage.get("output_tokens"),
                          usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0))
                 self.add("api_cost_usd", event.get("total_cost_usd"))
@@ -164,6 +182,10 @@ class Usage:
                     return
                 tokens = details.get("tokens", {})
                 if isinstance(tokens, dict):
+                    self.add("input_tokens", tokens.get("input"))
+                    self.add("output_tokens", tokens.get("output"))
+                    self.add("cache_read_tokens", tokens.get("cache_read", 0))
+                    self.add("cache_write_tokens", tokens.get("cache_write_5m", 0), tokens.get("cache_write_1h", 0))
                     self.add("tokens", tokens.get("input"), tokens.get("output"), tokens.get("cache_read", 0),
                              tokens.get("cache_write_5m", 0), tokens.get("cache_write_1h", 0))
                 self.add("api_cost_usd", details.get("list_cost"))
@@ -187,11 +209,13 @@ class Usage:
             self.incomplete.add(key)
 
 
-def collect(workspace, host, role, provider, model, effort, duration, exit_code, usage, task_id=None, context=None):
+def collect(workspace, host, role, provider, model, effort, duration, exit_code, usage, task_id=None, context=None, difficulty=None, inferred=False):
     if os.environ.get("ARCH_ADVISOR_TELEMETRY", "1") == "0":
         return None
     try:
-        row = record(workspace, host, {"role": "second-opinion" if role == "2nd-advisor" else role,
+        level = difficulty or os.getenv("ARCH_ADVISOR_DIFFICULTY")
+        row = record(workspace, host, {"difficulty": level or ("complex" if role == "complex" else "standard"),
+            "classifier": "rules-v1" if inferred else "explicit" if level else "role", "role": "second-opinion" if role == "2nd-advisor" else role,
             "provider": provider, "model": model, "effort": effort or None,
             "task_id": task_id or os.environ.get("ARCH_ADVISOR_TASK_ID"),
             "context": context or os.environ.get("ARCH_ADVISOR_TASK_CLASS", "general"),
@@ -207,8 +231,14 @@ def capture(args):
     argv = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not argv:
         raise AdaptiveError("capture requires a command after --")
+    # The lane supplies one complete specification. Generic capture keeps stdin inherited.
+    data = sys.stdin.buffer.read() if args.classify_stdin else None
+    inferred = data is not None and not args.difficulty and not os.getenv("ARCH_ADVISOR_DIFFICULTY")
+    if inferred:
+        args.difficulty = infer_difficulty(data[:2048].decode("utf-8", "ignore").casefold(), args.role)
     started, usage = time.monotonic(), Usage()
     process = subprocess.Popen(argv, env={**os.environ, "ARCH_ADVISOR_NESTED": "1"},
+                               stdin=subprocess.PIPE if data is not None else None,
                                stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
     previous = {}
     def forward(sig, frame):
@@ -219,11 +249,24 @@ def capture(args):
     try:
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.signal(sig, forward)
+        if data is not None:
+            # Drain stdout concurrently so a large specification cannot deadlock the CLI.
+            from threading import Thread
+            def deliver():
+                try:
+                    with process.stdin as stream:
+                        stream.buffer.write(data)
+                except BrokenPipeError:
+                    pass
+            writer = Thread(target=deliver, daemon=True)
+            writer.start()
         for line in process.stdout:
             sys.stdout.write(line)
             sys.stdout.flush()
             usage.feed(line, args.provider)
         code = process.wait()
+        if data is not None:
+            writer.join()
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -231,7 +274,7 @@ def capture(args):
     if code:
         usage.values = dict.fromkeys(usage.values)
     collect(args.cd, args.host, args.role, args.provider, args.model, args.effort,
-            time.monotonic() - started, code, usage, args.task_id, args.context)
+            time.monotonic() - started, code, usage, args.task_id, args.context, args.difficulty, inferred)
     return code
 
 
@@ -256,8 +299,13 @@ def tasks(db, scope, days, role=None, context=None):
         task = {"task_id": task_id, "exit_code": rows[-1]["exit_code"], "source": first["usage_source"], "role": first["role"], "context": first["context"],
                 "option": option(first), "attempts": len(rows), "outcome": outcome.get("outcome", "unknown"),
                 "evidence": outcome.get("evidence"), "last_attempt_at": attempts[-1][0]}
-        for metric in METRICS:
-            task[metric] = sum(r[metric] for r in rows) if all(r[metric] is not None for r in rows) else None
+        task.update(difficulty=first.get("difficulty", "unknown" if first["usage_source"] == "hook" else "standard"),
+                    classifier=first.get("classifier", "legacy"),
+                    interruptions=sum(r["exit_code"] == 130 for r in rows),
+                    technical_failures=sum(r["exit_code"] not in (0, 130) for r in rows),
+                    escalations=sum(option(x) != option(y) for x, y in zip(rows, rows[1:])))
+        for metric in (*METRICS, *BREAKDOWN):
+            task[metric] = sum(r[metric] for r in rows) if all(r.get(metric) is not None for r in rows) else None
         keys = {r["quota_key"] for r in rows}
         task["quota_key"] = next(iter(keys)) if len(keys) == 1 else None
         if task["quota_key"] is None:
@@ -316,16 +364,18 @@ def personal_frontier(options):
 
 def performance_trend(observations, task):
     comparable = [row for row in observations if row["option"] == task["option"]
-                  and row["role"] == task["role"] and row["context"] == task["context"]]
+                  and row["role"] == task["role"] and row["context"] == task["context"]
+                  and row["difficulty"] == task["difficulty"]]
     assessed = sorted((row for row in comparable if row["outcome"] != "unknown"),
                       key=lambda row: (row["last_attempt_at"], row["task_id"]))
     recent = assessed[-10:]
     previous = assessed[-20:-10]
-    trend = {"option": task["option"], "assessed": len(assessed),
+    trend = {"option": task["option"], "difficulty": task["difficulty"], "assessed": len(assessed),
              "unassessed": len(comparable) - len(assessed), "status": "collecting"}
     for label, rows in (("recent", recent), ("previous", previous)):
         if rows:
             trend[label] = {"tasks": len(rows), "accepted": sum(row["outcome"] == "accepted" for row in rows),
+                            "first_pass_accepted": sum(r["outcome"] == "accepted" and r["attempts"] == 1 for r in rows),
                             "mean_seconds": mean(row["duration_seconds"] for row in rows),
                             "retries": sum(row["attempts"] - 1 for row in rows)}
     if len(previous) < 10:
@@ -338,14 +388,17 @@ def performance_trend(observations, task):
     new_times = [row["duration_seconds"] for row in recent]
     low, high = saving_interval(old_times, new_times, .95, digest([old_times, new_times]))
     trend.update(status="compared",
+                 first_pass_delta=(trend["recent"]["first_pass_accepted"]-trend["previous"]["first_pass_accepted"])/10,
+                 mean_seconds_delta=trend["recent"]["mean_seconds"]-trend["previous"]["mean_seconds"],
                  acceptance="lower" if new_hi < old_lo else "higher" if new_lo > old_hi else "inconclusive",
                  time="slower" if high < 0 else "faster" if low > 0 else "inconclusive")
     return trend
 
 
-def feedback_summary(workspace, host, task_id, parser, *, local=False):
-    with connect() as db:
-        observations, _ = tasks(db, scope_id(workspace, host), 30)
+def feedback_summary(workspace, host, task_id, parser, *, local=False, observations=None):
+    if observations is None:
+        with connect() as db:
+            observations, _ = tasks(db, scope_id(workspace, host), 30)
     task = next((o for o in observations if o["task_id"] == task_id), None)
     if task is None:
         return {"status": "outside-30-day-window"}
@@ -367,6 +420,7 @@ def feedback_summary(workspace, host, task_id, parser, *, local=False):
         try:
             comparison = propose(args, local=local)
             summary["suggestions"] = comparison["suggestions"]
+            summary["comparisons"] = comparison["comparisons"]
             summary["ready_to_compare"] = comparison["can_compare"]
             decision["from"] = comparison["current"]
             decision["window"] = comparison["comparison_window"]
@@ -378,17 +432,19 @@ def feedback_summary(workspace, host, task_id, parser, *, local=False):
                 decision["action"] = "collect"
             pending = [p for p in summary["suggestions"] if p["status"] == "pending"]
             if pending:
-                best = max(pending, key=lambda p: (p["quality_difference_lower_bound"], p["saving_interval"][0]))
+                best = max(pending, key=comparisons.preference)
                 decision.update(action="recommend_change", to=best["to"], reason=best["reason"],
-                                proposal_id=best["id"])
+                                proposal_id=best["id"], axis=best["axis"], per_accepted=best["per_accepted"])
         except (AdaptiveError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
             summary["comparison_status"] = "unavailable"
             decision["action"] = "comparison_unavailable"
     return summary
 
 
-def saving_interval(baseline, candidate, confidence, seed):
-    rng = random.Random(seed)
+def saving_interval(baseline, candidate, confidence, seed=None):
+    if min(baseline) == max(baseline) and min(candidate) == max(candidate):
+        return [baseline[0]-candidate[0]]*2
+    rng = random.Random(seed or digest([baseline, candidate]))
     values = sorted(mean(rng.choices(baseline, k=len(baseline))) - mean(rng.choices(candidate, k=len(candidate)))
                     for _ in range(1000))
     tail = (1 - confidence) / 2
@@ -415,36 +471,55 @@ def timing_review(rows):
         return result
     baseline = max(eligible, key=lambda group: group[-1]["last_attempt_at"])
     last = baseline[-1]
-    times = [r["duration_seconds"] for r in baseline]
+    result["comparisons"] = []
     for group in eligible:
         if group is baseline or any(r["outcome"] == "rejected" for r in group):
             continue
         if all(sum(r["outcome"] != "unknown" for r in g) >= 10 for g in (baseline, group)):
             continue  # Let the assessed comparison decide.
-        other = [r["duration_seconds"] for r in group]
-        if mean(other) >= mean(times):
+        comparison = comparisons.compare(baseline, group, "duration_seconds", 10, .95, len(eligible),
+                                         saving_interval, wilson, timing=True)
+        result["comparisons"].append(comparison)
+        if comparison["blocked"]:
             continue
-        interval = saving_interval(times, other, 1 - .05 / len(eligible), digest([times, other]))
+        interval = comparison["saving_interval"]
         if interval[0] > result.get("saving_interval", [0])[0]:
             result.update(action="evaluate_only", role=last["role"], context=last["context"],
-                          to=group[-1]["option"], samples=len(times)+len(other), saving_interval=interval)
+                          to=group[-1]["option"], samples=len(baseline)+len(group), saving_interval=interval,
+                          axis=comparison["axis"])
             result["from"] = last["option"]
     return result
 
 
 def report(workspace, host, parser):
     with connect() as db:
-        rows, _ = tasks(db, scope_id(workspace, host), 30)
+        scope = scope_id(workspace, host)
+        rows, _ = tasks(db, scope, 30)
+        cutoff = time.time()-30*86400
+        events = db.execute("SELECT event, count(*) FROM hook_events WHERE scope=? AND created>=? GROUP BY event",
+                            (scope, cutoff)).fetchall()
+        exclusions = db.execute("""SELECT role, context, difficulty, event, count(*) AS turns
+            FROM hook_events WHERE scope=? AND created>=?
+            AND event NOT IN ('submitted','stop','recorded','feedback','correction')
+            GROUP BY role,context,difficulty,event""", (scope, cutoff)).fetchall()
     categories = defaultdict(list)
     for row in rows:
         categories[row["role"], row["context"]].append(row)
     result = []
     for group in categories.values():
         last = max(group, key=lambda r: r["last_attempt_at"])
-        summary = feedback_summary(workspace, host, last["task_id"], parser, local=True)
+        summary = feedback_summary(workspace, host, last["task_id"], parser, local=True, observations=group)
         summary["timing"] = timing_review(group)
+        details = defaultdict(list)
+        for row in group:
+            details[(row["difficulty"], json.dumps(row["option"], sort_keys=True))].append(row)
+        summary["segments"] = [
+            dict(difficulty=level, option=json.loads(choice), trend=performance_trend(items, items[-1]),
+                 **comparisons.describe(items, (*METRICS, *BREAKDOWN)))
+            for (level, choice), items in sorted(details.items())]
         result.append(summary)
-    return {"host": host, "window_days": 30, "categories": result}
+    return {"host": host, "window_days": 30, "hook_events": dict(events),
+            "excluded_turns": [dict(row) for row in exclusions], "categories": result}
 
 
 def current(workspace, host, role, context="general"):
@@ -540,8 +615,8 @@ def propose(args, *, local=False):
                     baseline_choice = max(matching or choices, key=lambda o: (o["last_attempt_at"], o["task_id"]))["option"]
         observations = [o for o in observations if (o["option"]["provider"], o["option"]["model"]) in allowed or o["option"] == baseline_choice]
         comparison_window = "all_assessed_in_window"
-        if baseline_choice is not None and args.metric == "duration_seconds":
-            trend = performance_trend(observations, dict(role=args.role, context=args.context, option=baseline_choice))
+        if baseline_choice is not None and args.metric == "duration_seconds" and len({r["difficulty"] for r in observations}) == 1:
+            trend = performance_trend(observations, dict(role=args.role, context=args.context, option=baseline_choice, difficulty=observations[0]["difficulty"]))
             if trend.get("acceptance") == "lower" or trend.get("time") == "slower":
                 recent = defaultdict(list)
                 for row in sorted(observations, key=lambda o: (o["last_attempt_at"], o["task_id"])):
@@ -552,25 +627,27 @@ def propose(args, *, local=False):
         groups, eligible, unknown = analyze(observations, args.role, args.context, args.metric, args.quota_key, args.min_samples, args.confidence)
         observed = [g for g in groups if g["mean_resource"] is not None]
         baseline = next((g for g in eligible if g["option"] == baseline_choice), None)
-        suggestions = []
-        for candidate in personal_frontier(eligible):
+        suggestions, comparisons_made = [], []
+        def assessed(choice):
+            return [r for r in observations if r["option"] == choice and r["outcome"] != "unknown"]
+        # Raw averages can reverse after standardisation. Never prune by them here.
+        for candidate in eligible:
             choice = candidate["option"]
             if not baseline or choice == baseline_choice or (choice["provider"], choice["model"]) not in allowed:
                 continue
-            quality_bound = candidate["quality_interval"][0] - baseline["quality_interval"][1]
-            if candidate["accepted"] == candidate["tasks"] and baseline["accepted"] == baseline["tasks"]:
-                # Exact one-sided binomial lower limit, against the worst case baseline of 1.
-                quality_bound = ((1 - args.confidence) / len(eligible)) ** (1 / candidate["tasks"]) - 1
-            interval = saving_interval(baseline["samples"], candidate["samples"],
-                                       1 - (1 - args.confidence) / len(eligible),
-                                       digest([baseline["samples"], candidate["samples"]]))
-            faster = (interval[0] > 0 and quality_bound >= -margin
-                      and candidate["acceptance_rate"] >= baseline["acceptance_rate"])
+            comparison = comparisons.compare(assessed(baseline_choice), assessed(choice), args.metric,
+                                             args.min_samples, args.confidence, len(eligible), saving_interval, wilson)
+            comparisons_made.append(comparison)
+            if comparison["blocked"]:
+                continue
+            quality_bound = comparison["quality_difference_lower_bound"]
+            interval = comparison["saving_interval"]
+            faster = interval[0] > 0 and quality_bound >= -margin
             better_quality = quality_bound > 0 and interval[0] >= 0
             if not (faster or better_quality):
                 continue
             proposal_id = digest([scope, args.role, args.context, args.metric, args.quota_key, baseline_choice, choice])[:20]
-            value = {"id": proposal_id, "host": args.host, "role": args.role, "context": args.context,
+            value = {**comparison, "id": proposal_id, "host": args.host, "role": args.role, "context": args.context,
                      "from": baseline_choice, "configured": configured, "to": choice, "revision": revision, "days": args.days,
                      "metric": args.metric, "quota_key": args.quota_key, "quality_margin": margin,
                      "reason": "resource_saving" if faster else "higher_acceptance", "comparison_window": comparison_window,
@@ -584,13 +661,15 @@ def propose(args, *, local=False):
                 db.execute("INSERT OR REPLACE INTO proposals VALUES (?,?,?,?,?)", (proposal_id, scope, status, json.dumps(value), time.time()))
             value["status"] = status
             suggestions.append(value)
+        suggestions.sort(key=comparisons.preference, reverse=True)
         policy = db.execute("SELECT enabled FROM policies WHERE scope=?", (scope,)).fetchone()
         auto = bool(policy and policy[0])
     result = {"role": args.role, "context": args.context, "metric": args.metric,
               "min_samples": args.min_samples, "window_days": args.days,
               "quality_margin": margin, "confidence": args.confidence,
               "current": baseline_choice, "unknown_outcomes": unknown,
-              "comparison_window": comparison_window, "can_compare": baseline is not None and len(eligible) >= 2,
+              "comparison_window": comparison_window, "comparisons": comparisons_made,
+              "can_compare": any(c["blocked"] != "insufficient_difficulty_coverage" for c in comparisons_made),
               "options": [{k: v for k, v in g.items() if k != "samples"} for g in groups],
               "personal_frontier": [g["option"] for g in personal_frontier(observed)], "suggestions": suggestions,
               "auto_adjust": auto, "warnings": warnings + [
@@ -605,7 +684,7 @@ def propose(args, *, local=False):
         pending = [p for p in suggestions if p["status"] == "pending" and p["route_supported"]
                    and p["quality_difference_lower_bound"] >= 0 and p["from"] == p["configured"]]
         if pending and not args.catalog:
-            winner = max(pending, key=lambda p: p["saving_interval"][0])
+            winner = max(pending, key=comparisons.preference)
             result["auto_applied"] = accept(args, winner["id"], allowed)
     return result
 
@@ -672,7 +751,7 @@ def accept(args, proposal_id, allowed=None):
             raise AdaptiveError("No pending proposal with this ID in this project/host")
         value = json.loads(stored["payload"])
         _, revision = tasks(db, scope, value["days"], value["role"], value["context"])
-        if "configured" not in value or revision != value["revision"] or time.time() - value["generated_at"] > 86400:
+        if "axis" not in value or revision != value["revision"] or time.time() - value["generated_at"] > 86400:
             raise AdaptiveError("Evidence changed or proposal expired; run suggest again")
         if current(args.cd, args.host, value["role"], value["context"]) != value["configured"]:
             raise AdaptiveError("Current lane changed since the suggestion; run suggest again")
@@ -737,6 +816,8 @@ def build_parser(default_host):
     capture_parser.add_argument("--effort", choices=EFFORTS)
     capture_parser.add_argument("--task-id")
     capture_parser.add_argument("--context")
+    capture_parser.add_argument("--classify-stdin", action="store_true", help=argparse.SUPPRESS)
+    capture_parser.add_argument("--difficulty", choices=DIFFICULTIES)
     capture_parser.add_argument("command", nargs=argparse.REMAINDER)
     importer = sub.add_parser("record", help="Import one normalized observation; no prompts or responses")
     importer.add_argument("file", type=Path)
@@ -744,6 +825,8 @@ def build_parser(default_host):
     outcome.add_argument("task_id")
     outcome.add_argument("outcome", choices=("accepted", "rejected", "unknown"))
     outcome.add_argument("--evidence", required=True, help="Short local test/run/review reference, not raw output")
+    health = sub.add_parser("doctor", help="Read hook health and coverage for both hosts without creating history")
+    health.add_argument("--inspect", action="store_true", help="Ask installed clients for Codex hook trust and Claude login status")
     sub.add_parser("report", help="Offline timings and verified advice by category; never applies changes")
     listing = sub.add_parser("history")
     listing.add_argument("--days", type=int, default=30)
@@ -781,7 +864,12 @@ def main(argv=None, default_host="codex"):
             raise AdaptiveError("Workspace does not exist")
         if args.action == "capture":
             return capture(args)
-        if args.action == "report":
+        if args.action == "doctor":
+            value = {host: monitor.doctor(state_dir()/"history.sqlite3", host, scope_id(args.cd, host))
+                     for host in ("claude", "codex")}
+            if args.inspect:
+                monitor.inspect_clients(args.cd, value)
+        elif args.action == "report":
             value = report(args.cd, args.host, parser)
         elif args.action == "record":
             value = record(args.cd, args.host, json.loads(args.file.read_text()))

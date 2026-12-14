@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.6.0** at the
-repository root and **Codex 1.3.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.7.1** at the
+repository root and **Codex 1.4.2** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Astra **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -28,6 +28,11 @@ by `scripts/lane.sh`; explicit task effort overrides saved defaults and is
 validated before a call.
 
 ## Personal usage and change suggestions
+
+Run `python3 /path/to/plugin/scripts/adaptive.py doctor --inspect` from your
+project. Check both hosts for recent writes, coverage, Claude sign-in and Codex
+hook trust. Omit `--inspect` for offline diagnostics. Compare difficulty segments,
+first-pass results, median and P90 times, retries and savings using `report`.
 
 After updating, restart Claude Code or open a new Codex thread. Review and
 trust the Arch Advisor hooks in Codex (`/hooks` or Settings → Hooks). With hooks
@@ -69,7 +74,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.6.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.7.1 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash

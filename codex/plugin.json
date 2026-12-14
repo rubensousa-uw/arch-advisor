@@ -1,13 +1,13 @@
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "arch-advisor",
-  "version": "1.3.0",
+  "version": "1.4.2",
   "description": "Codex coordination with configurable routine and complex implementation lanes and a read-only Astra or Claude second opinion.",
   "author": {"name": "Ruben Sousa", "url": "https://github.com/rubensousa-uw"},
   "repository": "https://github.com/rubensousa-uw/arch-advisor",
   "license": "MIT",
   "extensions": {
     "com.openai": {
+      "hooks": "./hooks/hooks.json",
       "interface": {
         "displayName": "Arch Advisor for Codex",
         "shortDescription": "Configurable implementation lanes and an Astra or Claude second opinion.",

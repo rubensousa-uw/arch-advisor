@@ -1,37 +1,16 @@
 #!/usr/bin/env python3
 """Offline lifecycle hooks for direct turns. Persist only bounded metadata."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import time
 import uuid
 
 import adaptive as a
-
-
-# Never derive database identifiers from free-form text.
-CATEGORIES = (
-    ("second-opinion", "review", r"segunda opini[aã]o|second opinion|review|rev[êe]|revis[aã]o"),
-    ("verification", "tests", r"testa|testar|verify|verifica|run (?:the )?tests|valida|check"),
-    ("complex", "design", r"architecture|arquite[ct]t?ura|design|refactor|refatora|investiga|debug|diagnostica"),
-    ("routine", "implementation", r"fix|corrige|implementa|implement|adiciona|add|altera|update|atualiza|cria|create"),
-    ("session", "analysis", r"an[aá]lise|analisa|analy[sz]e|explain|explica|compara|compare"),
-)
-RESULTS = {"funcionou": "accepted", "resolvido": "accepted", "it worked": "accepted",
-           "accepted": "accepted", "✅": "accepted", "não funcionou": "rejected",
-           "não resolveu": "rejected", "didn't work": "rejected", "rejected": "rejected", "❌": "rejected"}
-
-
-def classify(prompt):
-    text = re.sub(r"^(?:(?:por favor|please|faz|uma?|podes|can you)\s+)+", "", prompt)
-    suffix = next(("-" + tag for tag in ("python", "typescript", "javascript", "sql", "rust", "swift")
-                   if re.search(r"\b" + tag + r"\b", text)), "")
-    for role, name, pattern in CATEGORIES:
-        if re.match(r"(?:" + pattern + r")\b", text):
-            return role, "direct-" + name + suffix
-    return "session", "direct-general" + suffix
+import monitor
+from classification import RESULTS, classify, correction, difficulty
 
 
 def transcript(host, event):
@@ -47,10 +26,12 @@ def transcript(host, event):
         return path
 
 
-def usage(host, event, path, offset):
-    model, effort, tokens = event.get("model"), None, None
-    if path is None or (host == "claude" and offset is None):
-        return model, effort, tokens
+def usage(host, event, path, offset, started):
+    model, effort = event.get("model"), event.get("effort")
+    totals = a.Usage()
+    if path is None:
+        return model, effort if effort in a.EFFORTS else None, totals.values
+    missing_start = offset is None
     offset = offset or 0
     turn = event.get("turn_id")
     messages = {}
@@ -78,11 +59,22 @@ def usage(host, event, path, offset):
                     model, effort = payload.get("model", model), payload.get("effort")
                 elif kind == "token_usage_record":
                     model = payload.get("model", model)
-                    tokens = (payload.get("turn_token_usage") or {}).get("total_tokens")
+                    # The last counter is cumulative within a turn.
+                    counters = payload.get("turn_token_usage") or {}
+                    totals = a.Usage()
+                    totals.feed({"type": "turn.completed", "usage": counters}, "codex")
+                    if counters.get("total_tokens") is not None:
+                        totals.values["tokens"] = a.valid_number(counters["total_tokens"], "tokens")
                     if model:
                         seen.add(model)
             elif (kind == "assistant" and entry.get("sessionId") == event["session_id"]
                   and not entry.get("isSidechain")):
+                if missing_start:
+                    try:
+                        if datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp() < started:
+                            continue
+                    except (KeyError, ValueError, TypeError):
+                        continue
                 message = entry.get("message") or {}
                 if not message.get("model") or message["model"].startswith("<"):
                     continue
@@ -91,13 +83,12 @@ def usage(host, event, path, offset):
                 if message.get("id"):
                     messages[message["id"]] = message.get("usage")
     if len(seen) > 1:
-        return None, None, None  # Do not assign a mixed turn to the final model.
+        return None, None, {}  # Do not assign a mixed turn to the final model.
     if messages and all(isinstance(item, dict) for item in messages.values()):
         totals = a.Usage()
         for item in messages.values():
             totals.feed({"type": "result", "usage": item}, "claude")
-        tokens = totals.values["tokens"]
-    return model, effort if effort in a.EFFORTS else None, tokens
+    return model, effort if effort in a.EFFORTS else None, totals.values
 
 
 def handle(host, event):
@@ -113,46 +104,64 @@ def handle(host, event):
     now = time.time()
     outcome = None
     with a.connect() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS turns (session TEXT PRIMARY KEY, task TEXT,
-                   started REAL, offset INTEGER, role TEXT, context TEXT, finished REAL)""")
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM turns WHERE session=?", (session,)).fetchone()
+        row = db.execute("SELECT * FROM active_turns WHERE session=?", (session,)).fetchone()
+        def log(name, metadata=None):
+            monitor.log(db, scope, host, name, now, metadata)
         if kind == "UserPromptSubmit":
-            if row and turn and row["task"] == turn:
+            if row and turn and row["run"] == turn:
                 return
             raw = event.get("prompt") or ""
             prompt = raw[:512].strip().casefold()
             outcome = RESULTS.get(prompt.rstrip("!. ")) if len(raw) < 512 else None
+            previous = row and row["finished"] and 0 <= now - row["finished"] <= 86400
             if outcome:
-                if not row or not row["finished"] or now - row["finished"] > 86400:
+                if not previous:
                     return
                 task = row["task"]
-                db.execute("DELETE FROM turns WHERE session=?", (session,))
-                # Explicit manual verification already recorded takes precedence.
+                db.execute("DELETE FROM active_turns WHERE session=?", (session,))
                 if not db.execute("INSERT OR IGNORE INTO outcomes VALUES (?,?,?,?,?)",
                                   (scope, task, outcome, "user:direct", now)).rowcount:
                     return
+                log("feedback", row)
             else:
-                role, context = classify(prompt)
-                db.execute("DELETE FROM turns WHERE started < ?", (now - 86400,))
-                db.execute("INSERT OR REPLACE INTO turns VALUES (?,?,?,?,?,?,NULL)",
-                           (session, turn or uuid.uuid4().hex, now, path.stat().st_size if path else None, role, context))
+                run = turn or uuid.uuid4().hex
+                if previous and correction(prompt):
+                    task, role, context, level = (row[k] for k in ("task", "role", "context", "difficulty"))
+                    log("correction", row)
+                else:
+                    task = run
+                    role, context = classify(prompt)
+                    level = difficulty(prompt, role)
+                if row and not row["finished"]:
+                    log("superseded", row)
+                db.execute("DELETE FROM active_turns WHERE started < ?", (now - 86400,))
+                db.execute("INSERT OR REPLACE INTO active_turns VALUES (?,?,?,?,?,?,?,?,NULL)",
+                           (session, run, task, now, path.stat().st_size if path else None, role, context, level))
+                log("submitted", dict(role=role, context=context, difficulty=level, task=task))
                 return
         elif kind in ("Stop", "StopFailure", "Interrupt"):
-            if not row or row["finished"] or (turn and row["task"] != turn):
+            if not row or row["finished"] or (turn and row["run"] != turn):
+                if not row:
+                    log("unmatched_stop")
                 return
             task = row["task"]
+            log("stop", row)
             if kind != "Stop" or not 0 <= now - row["started"] <= 86400:
-                db.execute("DELETE FROM turns WHERE session=?", (session,))
+                log({"Interrupt":"interrupted", "StopFailure":"technical_failure"}.get(kind, "expired"), row)
+                db.execute("DELETE FROM active_turns WHERE session=?", (session,))
                 return
-            model, effort, tokens = usage(host, event, path, row["offset"])
+            model, effort, metrics = usage(host, event, path, row["offset"], row["started"])
             if not model:
-                db.execute("DELETE FROM turns WHERE session=?", (session,))
+                log("mixed_models" if not metrics else "missing_model", row)
+                db.execute("DELETE FROM active_turns WHERE session=?", (session,))
                 return
-            a.record(workspace, host, dict(id=task, task_id=task, role=row["role"], context=row["context"],
-                     provider=host, model=model, effort=effort, tokens=tokens, duration_seconds=now-row["started"],
-                     usage_source="hook", exit_code=0), connection=db)
-            db.execute("UPDATE turns SET finished=? WHERE session=?", (now, session))
+            a.record(workspace, host, dict(id=row["run"], task_id=task, role=row["role"], context=row["context"],
+                     provider=host, model=model, effort=effort, duration_seconds=now-row["started"],
+                     difficulty=row["difficulty"], classifier="explicit" if os.getenv("ARCH_ADVISOR_DIFFICULTY")
+                     in a.DIFFICULTIES else "rules-v1", usage_source="hook", exit_code=0, **metrics), connection=db)
+            db.execute("UPDATE active_turns SET finished=? WHERE session=?", (now, session))
+            log("recorded", row)
         else:
             return
     if outcome:
@@ -179,9 +188,16 @@ def notice(decision, description, detail):
 
 if __name__ == "__main__":
     try:
-        message = handle(sys.argv[1], json.load(sys.stdin))
+        event = json.load(sys.stdin)
+        message = handle(sys.argv[1], event)
         if message:
             print(json.dumps({"systemMessage": message}))
     except Exception:
+        try:
+            if os.getenv("ARCH_ADVISOR_TELEMETRY") != "0" and os.getenv("ARCH_ADVISOR_NESTED") != "1":
+                with a.connect() as db:
+                    monitor.log(db, a.scope_id(event["cwd"], sys.argv[1]), sys.argv[1], "observer_error", time.time())
+        except Exception:
+            pass
         # Observability must never block the user or expose event contents.
         print(json.dumps({"systemMessage": "Arch Advisor: local measurement unavailable."}))

@@ -10,11 +10,12 @@ shift
 WORKSPACE=""; SANDBOX=""; EFFORT=""; FINAL=""; DRY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --cd|--sandbox|--effort|--context|--output-last-message)
+    --cd|--sandbox|--effort|--difficulty|--context|--output-last-message)
       [ "$#" -ge 2 ] && [ -n "$2" ] || die "Missing value for $1"
       case "$1" in
         --cd) WORKSPACE="$2" ;;
         --sandbox) SANDBOX="$2" ;;
+        --difficulty) export ARCH_ADVISOR_DIFFICULTY="$2" ;;
         --context) export ARCH_ADVISOR_TASK_CLASS="$2" ;;
         --effort) EFFORT="$2" ;;
         --output-last-message) FINAL="$2" ;;
@@ -67,4 +68,4 @@ command -v codex >/dev/null 2>&1 || die "codex not found on PATH" 3
 [ -z "$EFFORT" ] || set -- --effort "$EFFORT" -- "$@"
 [ -n "$EFFORT" ] || set -- -- "$@"
 exec python3 "$script_dir/adaptive.py" --cd "$WORKSPACE" capture \
-  --role "$LANE" --provider codex --model "$LANE_MODEL" "$@"
+  --classify-stdin --role "$LANE" --provider codex --model "$LANE_MODEL" "$@"

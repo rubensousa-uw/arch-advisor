@@ -348,6 +348,9 @@ def invocation(args, config, name, workspace, probe=False):
             print("ARCH ADVISOR REPORT\nSTATUS: refused\nEXIT_CODE: 2\nREASON: Empty prompt")
             return 2
         if not probe:
+            from classification import difficulty
+            inferred = not args.difficulty and not os.getenv("ARCH_ADVISOR_DIFFICULTY")
+            level = difficulty(prompt[:2048].casefold(), name) if inferred else args.difficulty
             if name == "second-opinion":
                 prompt = ("Independent read-only consultation. Inspect the supplied evidence. "
                           "Do not edit files, run builds/tests, perform external writes, change models "
@@ -368,7 +371,7 @@ def invocation(args, config, name, workspace, probe=False):
         except KeyboardInterrupt:
             if not probe:
                 adaptive.collect(workspace, "codex", name, provider, model, effort,
-                                 time.monotonic() - started, 130, adaptive.Usage(), args.task_id, args.context)
+                                 time.monotonic() - started, 130, adaptive.Usage(), args.task_id, args.context, level, inferred)
             raise
         duration = time.monotonic() - started
         advice = ""
@@ -407,7 +410,7 @@ def invocation(args, config, name, workspace, probe=False):
             if rc:
                 measured.values = dict.fromkeys(measured.values)
             adaptive.collect(workspace, "codex", name, provider, model, effort,
-                             duration, rc, measured, args.task_id, args.context)
+                             duration, rc, measured, args.task_id, args.context, level, inferred)
         print(f"ARCH ADVISOR REPORT\nLANE: {name}\nSTATUS: {status}\nEXIT_CODE: {rc}")
         if reported:
             print(f"MODELS_REPORTED: {', '.join(reported)}")
@@ -456,6 +459,7 @@ def main():
         child.add_argument("--effort", choices=("inherit", *EFFORTS))
         child.add_argument("--dry-run", action="store_true")
         child.add_argument("--task-id", help="Reuse for retries of the same task")
+        child.add_argument("--difficulty", choices=("simple", "standard", "complex", "unknown"))
         child.add_argument("--context", help="Comparable task class, e.g. python-unit-tests")
         if action != "run":
             child.add_argument("--provider", choices=("codex", "claude"))

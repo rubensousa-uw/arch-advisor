@@ -8,6 +8,10 @@ library and local SQLite; no inference or AA key is needed. Read
 `../../ADAPTIVE.md` for commands, evidence policy and collection limits.
 
 1. Reuse the user's active subscriptions and target project; ask only if unknown.
+   Check collection with `doctor` and use `doctor --inspect` to check CLI state.
+   Confirm an actual hook write separately from installation and authorization.
+   Review difficulty coverage, first-pass rates, retries, cost per accepted task
+   and the comparison axis. Never promote a blocked or timing-only comparison.
    Start with the offline `report` for all categories. Treat timing-only signals as
    candidates to evaluate. Run `history` and `suggest --role ROLE --context CLASS --providers ...` with
    `--cd PROJECT` before the subcommand. Available roles are session, routine,

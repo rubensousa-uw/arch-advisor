@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.3.0
+# Arch Advisor for Codex — 1.4.2
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -20,6 +20,11 @@ An Astra review has a fresh context but belongs to the same model family as the
 coordinator. Claude provides a cross-provider review.
 
 ## Personal usage and change suggestions
+
+Run `python3 /path/to/plugin/scripts/adaptive.py doctor --inspect` from your
+project. Check both hosts for recent writes, coverage, Claude sign-in and Codex
+hook trust. Omit `--inspect` for offline diagnostics. Compare difficulty segments,
+first-pass results, median and P90 times, retries and savings using `report`.
 
 After updating, restart Claude Code or open a new Codex thread. Review and
 trust the Arch Advisor hooks in Codex (`/hooks` or Settings → Hooks). With hooks
@@ -69,11 +74,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.3.0 and the
+Use the `installedPath` returned at installation. For version 1.4.2 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.3.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.4.2/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

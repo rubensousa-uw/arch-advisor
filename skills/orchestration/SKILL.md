@@ -128,6 +128,10 @@ unknown until checked. Give comparable tasks an `ARCH_ADVISOR_TASK_CLASS` and
 reuse `ARCH_ADVISOR_TASK_ID` only for retries/escalations of the same task. Separate
 implementation, review and verification jobs need separate IDs. Clear per-task
 environment variables afterward. With collection disabled, skip this workflow.
+Where known, set `--difficulty simple|standard|complex` from the specification
+before the first run. Keep the same task ID for corrections. Use a short
+`test:ID` evidence reference for a checked acceptance test or `review:ID` for
+a validated finding. Check `doctor` if measurements are missing.
 Before reporting completion, the coordinator records each checked implementation and review automatically. A review is accepted when independently checked findings or its verdict hold up; an implementation test alone does not verify the review. Leave an unverified outcome unknown. Run
 `python3 <plugin>/scripts/adaptive.py --cd <workspace> feedback <task-id>
 accepted|rejected|unknown --evidence <short-test-or-review-reference>`.

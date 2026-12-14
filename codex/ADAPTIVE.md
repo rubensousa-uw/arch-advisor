@@ -19,7 +19,8 @@ UserPromptSubmit and Stop, including waits. They use local transcript metadata
 for the effective model, effort and token counts when present. Codex uses the
 current turn ID and its last cumulative turn counter. Claude uses new assistant
 messages in the same session and counts each message ID once. Unavailable
-metrics stay unknown. Mixed-model turns, interruptions and failures are skipped.
+metrics stay unknown. Mixed-model turns, interruptions and technical failures are counted separately
+when the host emits a corresponding event. They cannot establish acceptance.
 A missing effort excludes direct turns from model/effort advice. Plugin CLI
 workers use their own collector and suppress nested session hooks.
 
@@ -40,6 +41,50 @@ for evaluation only. The hook checks for a timing notice every ten combined
 samples. Verified feedback can surface a change immediately. These offline
 comparisons use observed IDs and saved subscriptions. Confirm current access
 before switching. Direct suggestions always require manual model selection.
+
+## Diagnose and compare
+
+From the target workspace, run the installed helper with `doctor` to inspect
+both hosts without creating history. Use `doctor --inspect` for a live Codex
+`hooks/list` query and a Claude sign-in check. No inference or trust changes
+are performed. A package in the cache can still be disabled. Confirm that
+UserPromptSubmit and Stop are enabled and trusted, and look for a fresh
+`last_hook_write` after a normal turn in this directory. The host-wide timestamp
+can indicate activity in another workspace. Events are scoped to this package
+version. Source coverage includes older local history. A CLI write alone does
+not verify native hooks. Never copy a trust hash from another installation.
+
+The Codex compatibility manifest declares the hooks. Keep the root manifest
+without a schema selector for Codex CLI 0.169.0. In testing, selecting the
+portable schema on that release hid all three hooks from hooks/list.
+
+Use `--difficulty simple|standard|complex|unknown` with run, opinion, run-lane.sh
+or capture. The environment equivalent is `ARCH_ADVISOR_DIFFICULTY`. The lane
+and direct collectors classify a short prompt prefix locally before execution.
+The original difficulty stays with a retry. Explicit follow-ups such as
+`tenta de novo` within 24 hours reuse the preceding direct task in that session.
+A correction triggers reassessment. Short standalone feedback remains separate.
+Manual and generic capture records default to standard (complex for the complex
+runner). Set difficulty explicitly when importing mixed workloads. Legacy direct
+turns without known difficulty can be displayed but cannot justify a switch.
+
+`report` includes outcome and evidence counts, retries, escalations, technical
+failures, interruptions, median and nearest-rank P90 wall time. It compares
+the most recent ten assessed tasks with the previous ten in each segment.
+Resource totals require complete data. Per-accepted cost divides the sum across
+assessed tasks, including rejected work and retries, by the number accepted.
+Codex input includes cached reads. Claude reports cache reads and writes
+separately. Avoid adding cache to the total again. Unavailable API cost, quota
+or mixed quota units remain null.
+
+For each eligible pair, use the same difficulty weights from the combined
+sample. Each difficulty needs the minimum sample count for both options.
+Block unknown difficulty, a reversal between raw and adjusted savings, slower
+segments, first-pass or acceptance regressions and higher cost per accepted
+task on the chosen axis. Compare effort first, then models at the same effort,
+then combinations. Token, time and USD savings are displayed where measured,
+with quota only for one common unit. Savings are estimates based on observed
+tasks. No alternate model runs or scheduled changes are required.
 
 ## Start collecting and verify outcomes
 
@@ -77,9 +122,9 @@ or CLI exit code as the outcome. Revise feedback if a regression is discovered.
 
 The orchestration coordinator records feedback after checking the result. Each feedback command returns a 30-day summary for that task class. Once two options have ten assessed tasks each, all five roles can produce advice for the specific task class using the saved subscriptions. For session and verification the reference is the latest observed choice in that class. A catalog failure leaves the feedback saved. This comparison never applies a model change.
 
-For the selected provider, model and effort, feedback reports verified acceptances, retries, and mean duration from the first assessed task. Within the same role, class, project and host it compares the ten latest assessed tasks by last attempt time with the ten immediately before them, all within 30 days. Unknown outcomes are counted separately. Directional signals use non-overlapping 95% Wilson intervals for acceptance and a bootstrap interval for elapsed time. These rolling observations can reflect a changing mix of tasks. Review the counts even when a difference is inconclusive. Monitoring uses just the chosen model.
+For the selected provider, model and effort, feedback reports verified acceptances, retries, and mean duration from the first assessed task. Within the same role, class, difficulty, project and host it compares the ten latest assessed tasks by last attempt time with the ten immediately before them, all within 30 days. Unknown outcomes are counted separately. Directional signals use non-overlapping 95% Wilson intervals for acceptance and a bootstrap interval for elapsed time. These rolling observations can reflect a changing mix of tasks. Review the counts even when a difference is inconclusive. Monitoring uses just the chosen model.
 
-Feedback includes a category recommendation. A detected decline in the reference model’s acceptance or speed triggers a comparison of the latest ten assessed tasks per option in this class. Otherwise it uses up to 30 days of assessed work. An alternative qualifies under the existing time-saving policy or when its acceptance is demonstrably higher and the lower bound on time saved is at least zero. Among qualifying pending proposals, the strongest acceptance lower bound wins, with the savings lower bound breaking ties. If only the reference model has enough data and it declines, the advice is to evaluate an alternative; no untried model is reported as a proven upgrade. Applying a supported proposal affects only that project, host, role and class.
+Feedback includes a category recommendation. In a single-difficulty comparison, a detected decline in the reference model’s acceptance or speed triggers a comparison of the latest ten assessed tasks per option in this class. Otherwise it uses up to 30 days of assessed work. An alternative qualifies under the existing time-saving policy or when its acceptance is demonstrably higher and the lower bound on time saved is at least zero. Within the same comparison axis, prefer the strongest acceptance lower bound, then the savings lower bound. If only the reference model has enough data and it declines, the advice is to evaluate an alternative; no untried model is reported as a proven upgrade. Applying a supported proposal affects only that project, host, role and class.
 Pass the same `--context` to Codex run, opinion or show and to Claude run-lane.sh,
 or set `ARCH_ADVISOR_TASK_CLASS`. Per-task effort overrides still take priority.
 If the configured effort lacks enough samples, the latest eligible effort of
@@ -143,7 +188,7 @@ failed/partial invocations. Retries cannot silently discard their missing cost.
 
 The observed Pareto frontier maximizes acceptance rate and minimizes mean total
 resources per task. It includes options with complete measurements even after a
-single task. For proposals, the frontier and confidence adjustments use only
+single task. The raw frontier is descriptive. Proposals and confidence adjustments use only
 options meeting the sample and measurement requirements below.
 
 - At least 10 assessed tasks per option in the last 30 days, within the same
@@ -153,7 +198,7 @@ options meeting the sample and measurement requirements below.
   The candidate Wilson lower bound minus the baseline upper bound must be at
   least `-quality_margin`. When both have perfect acceptance use the exact
   one-sided binomial lower limit against 100% baseline acceptance. Adjust for
-  eligible option count. A significantly better acceptance rate can also qualify
+  eligible option and difficulty counts. A significantly better acceptance rate can also qualify
   when the resource saving lower bound is nonnegative.
 
 Default nominal confidence is 95%. Advice allows uncertainty of 10 percentage
