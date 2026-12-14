@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.4.2
+# Arch Advisor for Codex — 1.5.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -32,7 +32,11 @@ enabled, regular conversations and plugin workers contribute separate local
 measurements. Run `python3 /path/to/plugin/scripts/adaptive.py report` in the
 project for timing, token coverage and verified recommendations by category.
 A short follow-up such as `funcionou` or `não funcionou` assesses the previous
-direct turn. Completion alone leaves quality unknown. Set
+direct turn. The report separates initial test passes, recoveries, failures
+and inconclusive runs from verified acceptance. It shows actual usage by model
+and effort, including cache reads, retries and known costs of failed attempts.
+Matched comparisons across local projects are advisory only. Review technical
+evidence and the sample size before trying another setting. Set
 `ARCH_ADVISOR_TELEMETRY=0` before launch to disable collection.
 
 No models change by default. Review each suggestion, then accept or reject it;
@@ -74,11 +78,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.4.2 and the
+Use the `installedPath` returned at installation. For version 1.5.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.4.2/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.5.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

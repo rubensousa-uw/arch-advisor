@@ -38,6 +38,13 @@ def log(db, scope, host, event, now, row=None):
                (scope, host, event, now, version(host), *metadata))
 
 
+def peer_scopes(db, host, scope, cutoff):
+    """The host cannot be inferred from the model provider. Use native hook associations."""
+    return [r[0] for r in db.execute("""SELECT scope FROM hook_events
+           WHERE scope != ? GROUP BY scope HAVING min(host)=? AND max(host)=?
+           AND scope IN (SELECT scope FROM runs WHERE created>=?)""", (scope, host, host, cutoff))]
+
+
 def iso(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds") if stamp else None
 
@@ -83,6 +90,11 @@ def doctor(path, host, scope):
         runs = [(t, r) for t, r in rows if r.get("usage_source") == source]
         coverage = {k: round(100 * sum(r.get(k) is not None for _, r in runs)/len(runs), 1)
                     if runs else None for k in ("effort", "tokens", "api_cost_usd", "quota_units")}
+        if source == "hook":
+            for key, known in (("difficulty", lambda r: r.get("difficulty") not in (None, "unknown")),
+                               ("technical_result", lambda r: r.get("technical_status") in ("passed", "failed", "recovered")),
+                               ("cache_read_tokens", lambda r: r.get("cache_read_tokens") is not None)):
+                coverage[key] = round(100 * sum(known(r) for _, r in runs)/len(runs), 1) if runs else None
         sources[source] = dict(runs=len(runs), last_write=iso(runs[-1][0]) if runs else None,
                                coverage_pct=coverage)
     status = "disabled" if not enabled else "no_hook_events"

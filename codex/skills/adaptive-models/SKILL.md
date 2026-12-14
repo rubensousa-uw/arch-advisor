@@ -12,7 +12,11 @@ library and local SQLite; no inference or AA key is needed. Read
    Confirm an actual hook write separately from installation and authorization.
    Review difficulty coverage, first-pass rates, retries, cost per accepted task
    and the comparison axis. Never promote a blocked or timing-only comparison.
-   Start with the offline `report` for all categories. Treat timing-only signals as
+   Start with the offline `report` for all categories. Use `consumption` for this
+   project and `host_consumption` across projects with a known host. Attribute
+   retries to the actual model and effort. `new_tokens` excludes cache reads.
+   Explain `technical_results` and recoveries separately from explicit acceptance.
+   Treat cross-project `advisory` entries and timing-only signals as
    candidates to evaluate. Run `history` and `suggest --role ROLE --context CLASS --providers ...` with
    `--cd PROJECT` before the subcommand. Available roles are session, routine,
    complex, second-opinion and verification. Keep the same task class; do not pool

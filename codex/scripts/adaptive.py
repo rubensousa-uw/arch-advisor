@@ -21,6 +21,7 @@ import uuid
 
 import monitor
 import comparisons
+from evidence import SIGNALS, STATUSES
 from classification import DIFFICULTIES, difficulty as infer_difficulty
 
 ROLES = ("session", "routine", "complex", "second-opinion", "verification")
@@ -60,6 +61,7 @@ def connect():
     db.executescript(monitor.SCHEMA + """
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, scope TEXT NOT NULL,
           task_id TEXT NOT NULL, created REAL NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS feedback_turns (run TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS outcomes (scope TEXT NOT NULL, task_id TEXT NOT NULL,
           outcome TEXT NOT NULL, evidence TEXT NOT NULL, updated REAL NOT NULL,
           PRIMARY KEY(scope, task_id));
@@ -91,12 +93,18 @@ def valid_number(value, label):
     return value
 
 
-def record(workspace, host, value, *, connection=None):
+def record(workspace, host, value, *, connection=None, observation=None):
     allowed = {"id", "task_id", "role", "context", "provider", "model", "effort", "exit_code",
                "duration_seconds", "tokens", "api_cost_usd", "quota_units", "quota_key", "usage_source", "difficulty", "classifier", *BREAKDOWN}
     if not isinstance(value, dict) or set(value) - allowed:
         raise AdaptiveError("Record contains unknown fields; prompts, responses and code are not accepted")
     row = dict(value)
+    if observation is not None:
+        status, basis, signals = observation
+        if (status not in STATUSES or basis not in ("prompt", "retry", "ambiguous", "edits", "tests", "reads", "reviews")
+                or set(signals) != set(SIGNALS) or any(type(n) is not int or n < 0 for n in signals.values())):
+            raise AdaptiveError("Invalid execution evidence")
+        row.update(technical_status=status, intent_source=basis, signals=signals)
     if host not in ("claude", "codex") or row.get("role") not in ROLES or row.get("provider") not in PROVIDERS:
         raise AdaptiveError("Invalid host, role or provider")
     row["id"] = valid_text(row.get("id", uuid.uuid4().hex), "run ID")
@@ -109,7 +117,7 @@ def record(workspace, host, value, *, connection=None):
         raise AdaptiveError("Invalid exit code")
     row.setdefault("difficulty", "unknown" if row.get("usage_source") == "hook" else "standard")
     row.setdefault("classifier", "explicit")
-    if row["difficulty"] not in DIFFICULTIES or row["classifier"] not in ("explicit", "rules-v1", "role"):
+    if row["difficulty"] not in DIFFICULTIES or row["classifier"] not in ("explicit", "rules-v1", "rules-v2", "role"):
         raise AdaptiveError("Invalid difficulty or classifier")
     for key in (*METRICS, *BREAKDOWN):
         row[key] = valid_number(row.get(key), key)
@@ -131,8 +139,9 @@ def record(workspace, host, value, *, connection=None):
             db.execute("INSERT INTO runs VALUES (?,?,?,?,?)", (row["id"], scope, row["task_id"], time.time(), json.dumps(row)))
         except sqlite3.IntegrityError:
             raise AdaptiveError("Run ID already recorded; duplicate imports are refused") from None
-        # New attempts invalidate an earlier terminal outcome until verified again.
-        db.execute("DELETE FROM outcomes WHERE scope=? AND task_id=?", (scope, row["task_id"]))
+        # A directly observed retry cannot erase an explicit verification.
+        if observation is None:
+            db.execute("DELETE FROM outcomes WHERE scope=? AND task_id=?", (scope, row["task_id"]))
     return row
 
 
@@ -170,10 +179,10 @@ class Usage:
             elif provider == "claude" and event.get("type") == "result" and isinstance(usage, dict):
                 self.add("input_tokens", usage.get("input_tokens"))
                 self.add("output_tokens", usage.get("output_tokens"))
-                self.add("cache_read_tokens", usage.get("cache_read_input_tokens", 0))
-                self.add("cache_write_tokens", usage.get("cache_creation_input_tokens", 0))
+                self.add("cache_read_tokens", usage.get("cache_read_input_tokens"))
+                self.add("cache_write_tokens", usage.get("cache_creation_input_tokens"))
                 self.add("tokens", usage.get("input_tokens"), usage.get("output_tokens"),
-                         usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0))
+                         usage.get("cache_read_input_tokens"), usage.get("cache_creation_input_tokens"))
                 self.add("api_cost_usd", event.get("total_cost_usd"))
             elif provider == "opencode" and isinstance(usage, dict):
                 # Import a terminal inference usage event, not every stream delta.
@@ -271,8 +280,6 @@ def capture(args):
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     code = 128 - code if code < 0 else code
-    if code:
-        usage.values = dict.fromkeys(usage.values)
     collect(args.cd, args.host, args.role, args.provider, args.model, args.effort,
             time.monotonic() - started, code, usage, args.task_id, args.context, args.difficulty, inferred)
     return code
@@ -283,7 +290,7 @@ def option(row):
 
 
 def tasks(db, scope, days, role=None, context=None):
-    raw = db.execute("SELECT * FROM runs WHERE scope=? ORDER BY created,id", (scope,)).fetchall()
+    raw = db.execute("SELECT * FROM runs WHERE scope=? ORDER BY created,rowid", (scope,)).fetchall()
     outcomes = {r["task_id"]: dict(r) for r in db.execute("SELECT * FROM outcomes WHERE scope=?", (scope,))}
     grouped = defaultdict(list)
     for r in raw:
@@ -297,13 +304,18 @@ def tasks(db, scope, days, role=None, context=None):
         if role is not None and (first["role"], first["context"]) != (role, context):
             continue
         task = {"task_id": task_id, "exit_code": rows[-1]["exit_code"], "source": first["usage_source"], "role": first["role"], "context": first["context"],
-                "option": option(first), "attempts": len(rows), "outcome": outcome.get("outcome", "unknown"),
+                "option": option(first), "last_option": option(rows[-1]), "attempts": len(rows), "outcome": outcome.get("outcome", "unknown"),
                 "evidence": outcome.get("evidence"), "last_attempt_at": attempts[-1][0]}
         task.update(difficulty=first.get("difficulty", "unknown" if first["usage_source"] == "hook" else "standard"),
                     classifier=first.get("classifier", "legacy"),
                     interruptions=sum(r["exit_code"] == 130 for r in rows),
                     technical_failures=sum(r["exit_code"] not in (0, 130) for r in rows),
                     escalations=sum(option(x) != option(y) for x, y in zip(rows, rows[1:])))
+        status = rows[-1].get("technical_status", "inconclusive")
+        if status == "passed" and len(rows) > 1:
+            status = "recovered"
+        task.update(technical_status=status, intent_source=first.get("intent_source", "legacy"),
+                    signals={k: sum(r.get("signals", {}).get(k, 0) for r in rows) for k in SIGNALS})
         for metric in (*METRICS, *BREAKDOWN):
             task[metric] = sum(r[metric] for r in rows) if all(r.get(metric) is not None for r in rows) else None
         keys = {r["quota_key"] for r in rows}
@@ -341,7 +353,7 @@ def analyze(task_rows, role, context, metric, quota_key, min_samples, confidence
                  (metric != "quota_units" or r["quota_key"] == quota_key)]
         summaries.append({"option": json.loads(key), "tasks": n, "accepted": success,
                           "acceptance_rate": success / n,
-                          "first_pass_accepted": sum(r["attempts"] == 1 and r["outcome"] == "accepted" for r in rows),
+                          "first_pass_accepted": sum(comparisons.first_pass(r) for r in rows),
                           "mean_resource": mean(costs) if len(costs) == n else None,
                           "resource_per_accepted_task": sum(costs) / success if success and len(costs) == n else None,
                           "attempts": sum(r["attempts"] for r in rows), "samples": costs,
@@ -375,7 +387,7 @@ def performance_trend(observations, task):
     for label, rows in (("recent", recent), ("previous", previous)):
         if rows:
             trend[label] = {"tasks": len(rows), "accepted": sum(row["outcome"] == "accepted" for row in rows),
-                            "first_pass_accepted": sum(r["outcome"] == "accepted" and r["attempts"] == 1 for r in rows),
+                            "first_pass_accepted": sum(comparisons.first_pass(r) for r in rows),
                             "mean_seconds": mean(row["duration_seconds"] for row in rows),
                             "retries": sum(row["attempts"] - 1 for row in rows)}
     if len(previous) < 10:
@@ -451,7 +463,7 @@ def saving_interval(baseline, candidate, confidence, seed=None):
     return [values[int(tail * len(values))], values[min(len(values) - 1, int((1 - tail) * len(values)))]]
 
 
-def timing_review(rows):
+def timing_review(rows, settings=(None, ())):
     """Describe complete direct turns, even when quality is still unassessed."""
     grouped = defaultdict(list)
     for row in sorted(rows, key=lambda o: o["last_attempt_at"]):
@@ -469,16 +481,22 @@ def timing_review(rows):
             eligible.append(group)
     if len(eligible) < 2:
         return result
-    baseline = max(eligible, key=lambda group: group[-1]["last_attempt_at"])
-    last = baseline[-1]
+    last = max((group[-1] for group in grouped.values()), key=lambda row: row["last_attempt_at"])
+    current = last.get("last_option", last["option"])
+    baseline = next((group for group in eligible if group[-1]["option"] == current), None)
+    if baseline is None:
+        return result
     result["comparisons"] = []
     for group in eligible:
-        if group is baseline or any(r["outcome"] == "rejected" for r in group):
+        if group is baseline or any(r["outcome"] == "rejected" or r["attempts"] > 1
+                                    or r.get("technical_status") in ("failed", "recovered") for r in group):
             continue
         if all(sum(r["outcome"] != "unknown" for r in g) >= 10 for g in (baseline, group)):
             continue  # Let the assessed comparison decide.
         comparison = comparisons.compare(baseline, group, "duration_seconds", 10, .95, len(eligible),
                                          saving_interval, wilson, timing=True)
+        if not permitted(settings, last, current, comparison["to"]):
+            comparison["blocked"] = "preference"
         result["comparisons"].append(comparison)
         if comparison["blocked"]:
             continue
@@ -487,8 +505,73 @@ def timing_review(rows):
             result.update(action="evaluate_only", role=last["role"], context=last["context"],
                           to=group[-1]["option"], samples=len(baseline)+len(group), saving_interval=interval,
                           axis=comparison["axis"])
-            result["from"] = last["option"]
+            result["from"] = current
     return result
+
+
+def consumption(db, scopes, cutoff):
+    """Actual attempts in the window, independently of first-option task accounting."""
+    groups = defaultdict(list)
+    for scope in scopes:
+        for item in db.execute("""SELECT * FROM (
+                SELECT payload,created,row_number() OVER (PARTITION BY task_id ORDER BY created,rowid)>1 AS retry
+                FROM runs WHERE scope=?) WHERE created>=?""", (scope, cutoff)):
+            row = json.loads(item["payload"])
+            read, total = row.get("cache_read_tokens"), row.get("tokens")
+            # Provider totals already include cache reads. Writes are new input.
+            row["new_tokens"] = total-read if read is not None and total is not None and total >= read else None
+            inputs = row.get("input_tokens")
+            if row["provider"] == "codex":
+                inputs = inputs-read if read is not None and inputs is not None and inputs >= read else None
+            row["uncached_input_tokens"] = inputs
+            row["retry"] = item["retry"]
+            groups[json.dumps(option(row), sort_keys=True)].append(row)
+    result = []
+    for key, group in sorted(groups.items()):
+        resources = {}
+        for metric in (*METRICS, *BREAKDOWN, "uncached_input_tokens", "new_tokens"):
+            values = [r[metric] for r in group if r.get(metric) is not None]
+            units = {r.get("quota_key") for r in group if r.get(metric) is not None}
+            known = sum(values) if values and (metric != "quota_units" or len(units) == 1) else None
+            resources[metric] = dict(samples=len(values), measured=known,
+                                     total=known if len(values) == len(group) else None)
+        result.append(dict(option=json.loads(key), attempts=len(group), retries=sum(r["retry"] for r in group),
+                           technical_failures=sum(r["exit_code"] not in (0, 130) for r in group),
+                           interruptions=sum(r["exit_code"] == 130 for r in group),
+                           quota_key=group[0].get("quota_key") if resources["quota_units"]["total"] is not None else None,
+                           resources=resources))
+    return result
+
+
+def preferences(db, scope):
+    import recommend
+    profile = recommend.profile_path()
+    try:
+        providers = recommend.read_json(profile).get("providers") if profile.exists() else None
+    except recommend.RecommendationError:
+        return None
+    rejected = [json.loads(row[0]) for row in db.execute(
+        "SELECT payload FROM proposals WHERE scope=? AND status='rejected'", (scope,))]
+    return providers, rejected
+
+
+def permitted(settings, task, baseline, candidate):
+    if settings is None:
+        return False
+    providers, rejected = settings
+    return (not providers or candidate["provider"] in providers) and not any(
+        p["role"] == task["role"] and p["context"] == task["context"]
+        and p["to"] == candidate and p["from"] == baseline for p in rejected)
+
+
+def advisory(group, projects, settings):
+    if settings is None:
+        return []
+    items = comparisons.advisory(group, projects)
+    for item in items:
+        if not permitted(settings, group[0], item["from"], item["to"]):
+            item.update(action="collect", blocked="preference")
+    return items
 
 
 def report(workspace, host, parser):
@@ -496,6 +579,14 @@ def report(workspace, host, parser):
         scope = scope_id(workspace, host)
         rows, _ = tasks(db, scope, 30)
         cutoff = time.time()-30*86400
+        peers = monitor.peer_scopes(db, host, scope, cutoff)
+        actual = consumption(db, [scope], cutoff)
+        host_actual = consumption(db, [scope, *peers], cutoff)
+        projects = [rows]
+        settings = preferences(db, scope)
+        if rows:
+            for peer in peers:
+                projects.append(tasks(db, peer, 30)[0])
         events = db.execute("SELECT event, count(*) FROM hook_events WHERE scope=? AND created>=? GROUP BY event",
                             (scope, cutoff)).fetchall()
         exclusions = db.execute("""SELECT role, context, difficulty, event, count(*) AS turns
@@ -509,7 +600,8 @@ def report(workspace, host, parser):
     for group in categories.values():
         last = max(group, key=lambda r: r["last_attempt_at"])
         summary = feedback_summary(workspace, host, last["task_id"], parser, local=True, observations=group)
-        summary["timing"] = timing_review(group)
+        summary["timing"] = timing_review(group, settings)
+        summary["advisory"] = advisory(group, projects, settings)
         details = defaultdict(list)
         for row in group:
             details[(row["difficulty"], json.dumps(row["option"], sort_keys=True))].append(row)
@@ -518,7 +610,8 @@ def report(workspace, host, parser):
                  **comparisons.describe(items, (*METRICS, *BREAKDOWN)))
             for (level, choice), items in sorted(details.items())]
         result.append(summary)
-    return {"host": host, "window_days": 30, "hook_events": dict(events),
+    return {"host": host, "window_days": 30, "hook_events": dict(events), "consumption": actual,
+            "host_consumption": host_actual,
             "excluded_turns": [dict(row) for row in exclusions], "categories": result}
 
 

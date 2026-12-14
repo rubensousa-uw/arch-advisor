@@ -154,8 +154,10 @@ class AdaptiveTests(unittest.TestCase):
         usage.feed({'type': 'turn.completed', 'usage': {'input_tokens': 2}}, 'codex')
         self.assertIsNone(usage.values['tokens'])
         usage = adaptive.Usage()
-        usage.feed({'type': 'result', 'usage': {'input_tokens': 10, 'output_tokens': 3, 'cache_read_input_tokens': 4}, 'total_cost_usd': .2}, 'claude')
+        usage.feed({'type': 'result', 'usage': {'input_tokens': 10, 'output_tokens': 3, 'cache_read_input_tokens': 4, 'cache_creation_input_tokens': 0}, 'total_cost_usd': .2}, 'claude')
         self.assertEqual((usage.values['tokens'], usage.values['api_cost_usd']), (17, .2))
+        usage.feed({'type': 'result', 'usage': {'input_tokens': 10, 'output_tokens': 3}}, 'claude')
+        self.assertIsNone(usage.values['tokens'])
         usage = adaptive.Usage()
         usage.feed({'usage': {'opencode': {'tokens': {'input': 10, 'output': 2}, 'list_cost': .5,
                     'billing_source': 'go', 'allowance': .01}}}, 'opencode')

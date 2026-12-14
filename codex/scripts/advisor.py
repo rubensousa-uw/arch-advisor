@@ -376,40 +376,40 @@ def invocation(args, config, name, workspace, probe=False):
         duration = time.monotonic() - started
         advice = ""
         reported = []
-        if rc == 0:
-            if provider == "codex":
-                try:
-                    advice = final.read_text(encoding="utf-8")
-                except OSError:
-                    pass
-            else:
-                try:
-                    result = json.loads(output)
-                    if not isinstance(result, dict) or result.get("type") != "result":
-                        raise ValueError
+        if provider == "claude":
+            try:
+                result = json.loads(output)
+                if not isinstance(result, dict) or result.get("type") != "result":
+                    raise ValueError
+                usage = result.get("modelUsage", {})
+                if isinstance(usage, dict):
+                    reported = list(usage)
+                if rc == 0:
                     if result.get("is_error") or result.get("subtype") != "success":
                         rc, status = 1, "provider-error"
                     elif isinstance(result.get("result"), str):
                         advice = result["result"]
-                    usage = result.get("modelUsage", {})
-                    if isinstance(usage, dict):
-                        reported = list(usage)
-                except (ValueError, TypeError):
+            except (ValueError, TypeError):
+                if rc == 0:
                     rc, status = 1, "refused"
-            if rc == 0 and not advice.strip():
-                rc, status = 1, "refused"
+        elif rc == 0:
+            try:
+                advice = final.read_text(encoding="utf-8")
+            except OSError:
+                pass
+        if rc == 0 and not advice.strip():
+            rc, status = 1, "refused"
         if probe and rc == 0 and advice.strip() != "OK":
             rc, status = 1, "probe-failed"
-        if not probe:
+        # A combined counter cannot be assigned to any one of multiple reported models.
+        if not probe and len(reported) <= 1:
             measured = adaptive.Usage()
             if provider == "claude":
                 measured.feed(output, provider)
             else:
                 for line in output.splitlines():
                     measured.feed(line, provider)
-            if rc:
-                measured.values = dict.fromkeys(measured.values)
-            adaptive.collect(workspace, "codex", name, provider, model, effort,
+            adaptive.collect(workspace, "codex", name, provider, reported[0] if reported else model, effort,
                              duration, rc, measured, args.task_id, args.context, level, inferred)
         print(f"ARCH ADVISOR REPORT\nLANE: {name}\nSTATUS: {status}\nEXIT_CODE: {rc}")
         if reported:

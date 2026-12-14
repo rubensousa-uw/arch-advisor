@@ -85,6 +85,74 @@ class PerformanceTests(unittest.TestCase):
         with self.assertRaises(a.AdaptiveError):
             self.record("A", "high", 1, "unbounded prompt")
 
+    def test_consumption_is_by_real_option_and_incomplete_data_stays_unknown(self):
+        row = self.record("gpt-6-astra", "high", 1, outcome=None, tokens=110, cache_read_tokens=80, exit_code=1)
+        self.record("other", "medium", 5, task_id=row["task_id"], tokens=30, cache_read_tokens=5)
+        self.record("other", "medium", 7, outcome=None)
+        result = a.report(self.work, "codex", self.parser)
+        astra, other = result["consumption"]
+        self.assertEqual((astra["technical_failures"], astra["retries"]), (1, 0))
+        self.assertEqual(astra["resources"]["new_tokens"]["total"], 30)
+        self.assertEqual(other["resources"]["new_tokens"], dict(samples=1, measured=25, total=None))
+        self.assertEqual(other["retries"], 1)
+        self.assertEqual(self.history()[0]["tokens"], 140)
+
+    def test_cross_project_matched_pairs_only_and_no_project_disclosure(self):
+        import time
+        with a.connect() as db:
+            for tag, host, models in (("", "codex", "BA"), ("private-peer", "codex", "BA"),
+                                      ("private-one", "codex", "B"), ("private-other", "claude", "BA"),
+                                      ("private-level", "codex", "BA")):
+                project = self.work/tag
+                scope = a.scope_id(project, host)
+                monitor.log(db, scope, host, "recorded", time.time())
+                for model in models:
+                    for _ in range(5):
+                        data = dict(role="verification", context="direct-tests", provider=host, model=model,
+                                    effort="high", duration_seconds=10 if model == "A" else 1, exit_code=0,
+                                    usage_source="hook", difficulty="simple" if tag == "private-level" else "standard")
+                        a.record(project, host, data, connection=db, observation=("passed", "prompt",
+                            dict(tests=1, passed=1, failed=0, inconclusive=0, edits=0, reads=0, reviews=0)))
+        result = a.report(self.work, "codex", self.parser)
+        group, = result["categories"]
+        local, peer = group["advisory"]
+        self.assertEqual(local["blocked"], "insufficient_test_evidence")
+        self.assertEqual((peer["projects"], peer["candidate_tasks"], peer["action"]), (2, 10, "evaluate_only"))
+        self.assertEqual(peer["adjusted_saving_seconds"], 9)
+        self.assertEqual(group["recommendation"]["action"], "collect")
+        self.assertEqual(sum(r["attempts"] for r in result["host_consumption"]), 35)
+        self.assertNotIn("private-", json.dumps(result))
+        self.assertNotIn(self.scope, json.dumps(result))
+        self.assertFalse((self.work/".arch-advisor").exists())
+        with a.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0], 0)
+
+    def test_retry_switches_current_option_and_respects_preferences(self):
+        for model in ("A", "B", "C"):
+            for _ in range(10):
+                self.record(model, "high", 1 if model == "C" else 10, outcome=None)
+        task = self.record("A", "high", 5, outcome=None)
+        self.record("B", "high", 5, task_id=task["task_id"], outcome=None)
+        report = self.report()
+        self.assertEqual(report["timing"]["from"]["model"], "B")
+        self.assertEqual({item["from"]["model"] for item in report["advisory"]}, {"B"})
+        self.assertEqual(self.history()[-1]["option"]["model"], "A")
+        rejected = report["timing"]
+        for settings in ((["claude"], []), (["codex"], [rejected]), None):
+            with patch.object(a, "preferences", return_value=settings):
+                self.assertEqual(self.report()["timing"]["action"], "collect")
+
+    def test_legacy_observations_and_failed_tests_block_timing(self):
+        for model in ("B", "A"):
+            for _ in range(10):
+                self.record(model, "high", 1 if model == "B" else 10, outcome=None)
+        rows = self.history()
+        self.assertEqual(self.report()["segments"][0]["technical_results"], {"inconclusive": 10})
+        self.assertEqual(a.timing_review(rows)["action"], "evaluate_only")
+        for status in ("failed", "recovered"):
+            rows[0]["technical_status"] = status
+            self.assertEqual(a.timing_review(rows)["action"], "collect")
+
     def test_effort_priority_and_cost_breakdown(self):
         # Four eligible options require more than 40 perfect results for the adjusted bound.
         for _ in range(50):

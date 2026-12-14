@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.7.1** at the
-repository root and **Codex 1.4.2** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.8.0** at the
+repository root and **Codex 1.5.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Astra **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -40,7 +40,11 @@ enabled, regular conversations and plugin workers contribute separate local
 measurements. Run `python3 /path/to/plugin/scripts/adaptive.py report` in the
 project for timing, token coverage and verified recommendations by category.
 A short follow-up such as `funcionou` or `não funcionou` assesses the previous
-direct turn. Completion alone leaves quality unknown. Set
+direct turn. The report separates initial test passes, recoveries, failures
+and inconclusive runs from verified acceptance. It shows actual usage by model
+and effort, including cache reads, retries and known costs of failed attempts.
+Matched comparisons across local projects are advisory only. Review technical
+evidence and the sample size before trying another setting. Set
 `ARCH_ADVISOR_TELEMETRY=0` before launch to disable collection.
 
 No models change by default. Review each suggestion, then accept or reject it;
@@ -74,7 +78,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.7.1 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.8.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash

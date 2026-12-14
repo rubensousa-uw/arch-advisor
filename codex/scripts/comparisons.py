@@ -18,10 +18,14 @@ def preference(candidate):
             candidate["quality_difference_lower_bound"], candidate["saving_interval"][0])
 
 
+def first_pass(row):
+    return row["outcome"] == "accepted" and row["attempts"] == 1 and row.get("technical_status") != "recovered"
+
+
 def describe(rows, metrics):
     assessed = [r for r in rows if r["outcome"] != "unknown"]
     accepted = [r for r in assessed if r["outcome"] == "accepted"]
-    first = sum(r["attempts"] == 1 for r in accepted)
+    first = sum(first_pass(r) for r in accepted)
     times = sorted(r["duration_seconds"] for r in rows)
     costs = {}
     for key in metrics:
@@ -31,7 +35,11 @@ def describe(rows, metrics):
         complete = comparable and all(r.get(key) is not None for r in assessed)
         costs[key] = dict(samples=len(data), coverage=len(data)/len(rows), total=total,
                           per_accepted=sum(r[key] for r in assessed)/len(accepted) if accepted and complete else None)
-    return dict(tasks=len(rows), assessed=len(assessed), verified_fraction=len(assessed)/len(rows),
+    return dict(technical_results=dict(Counter(r["technical_status"] for r in rows)),
+                signals=dict(sum((Counter(r["signals"]) for r in rows), Counter())),
+                intent_sources=dict(Counter(r["intent_source"] for r in rows)),
+                classifiers=dict(Counter(r["classifier"] for r in rows)),
+                tasks=len(rows), assessed=len(assessed), verified_fraction=len(assessed)/len(rows),
                 evidence_types=dict(Counter(
                     next((key for key in ("test", "review", "user") if (r["evidence"] or "").startswith(key+":")),
                          "other") for r in assessed)),
@@ -101,8 +109,7 @@ def compare(left, right, metric, minimum, confidence, count, interval, wilson, t
         if timing:
             continue
         old_good, new_good = [sum(r["outcome"] == "accepted" for r in part) for part in (a, b)]
-        old_first, new_first = [sum(r["outcome"] == "accepted" and r["attempts"] == 1
-                                    for r in part)/len(part) for part in (a, b)]
+        old_first, new_first = [sum(first_pass(r) for r in part)/len(part) for part in (a, b)]
         segment.update(baseline_acceptance=old_good/len(a), candidate_acceptance=new_good/len(b),
                        baseline_first_pass=old_first, candidate_first_pass=new_first)
         if new_good/len(b) < old_good/len(a) or new_first < old_first:
@@ -130,3 +137,71 @@ def compare(left, right, metric, minimum, confidence, count, interval, wilson, t
         if not result["blocked"] and savings.get(metric) and savings[metric]["saved"] < 0:
             result["blocked"] = "higher_cost_per_acceptance"
     return result
+
+
+def advisory(local, projects):
+    """Descriptive comparisons only. Pair within a project before averaging projects."""
+    result = []
+    for difficulty, current in partition(local).items():
+        if difficulty == "unknown":
+            continue
+        last = max(current, key=lambda r: r["last_attempt_at"])
+        baseline = last.get("last_option", last["option"])
+        if last["source"] != "hook" or not baseline["effort"]:
+            continue
+        pairs = defaultdict(list)
+        for index, project in enumerate(projects):
+            groups = defaultdict(list)
+            for row in project:
+                if (row["source"] == "hook" and row["role"] == last["role"] and row["context"] == last["context"]
+                        and row["difficulty"] == difficulty and row["option"]["effort"] and row["exit_code"] == 0):
+                    groups[tuple(row["option"].items())].append(row)
+            before = groups.pop(tuple(baseline.items()), [])
+            if before:
+                for choice, after in groups.items():
+                    pairs[choice].append((index, before, after))
+        for choice, matched in pairs.items():
+            local_pairs = [pair for pair in matched if pair[0] == 0]
+            for source, pairs_for_source in (("local", local_pairs), ("cross_project", matched)):
+                if len(pairs_for_source) < (2 if source == "cross_project" else 1):
+                    continue
+                result.append(advisory_pair(source, pairs_for_source, difficulty, baseline, dict(choice)))
+    return result
+
+
+def advisory_pair(source, pairs, difficulty, baseline, candidate):
+    """Keep terminal checks and automatic tests on separate axes. Never create proposals."""
+    totals = [[], []]
+    savings = []
+    deltas = []
+    blocked = None
+    for _, left, right in pairs:
+        for group, items in zip(totals, (left, right)):
+            group.extend(items)
+        saving = mean(r["duration_seconds"] for r in left) - mean(r["duration_seconds"] for r in right)
+        savings.append(saving)
+        if saving < 0:
+            blocked = "slower_project"
+        if any(r["outcome"] == "rejected" for r in right):
+            blocked = "explicit_rejection"
+        tests = [[r for r in items if r["technical_status"] != "inconclusive"] for items in (left, right)]
+        if all(tests):
+            first = [mean(r["technical_status"] == "passed" for r in items) for items in tests]
+            final = [mean(r["technical_status"] != "failed" for r in items) for items in tests]
+            deltas.append(final[1]-final[0])
+            if final[1] < final[0] or first[1] < first[0]:
+                blocked = "technical_regression"
+    raw = mean(r["duration_seconds"] for r in totals[0]) - mean(r["duration_seconds"] for r in totals[1])
+    adjusted = mean(savings)
+    if raw * adjusted < 0:
+        blocked = "direction_reversal"
+    samples = [sum(r["technical_status"] != "inconclusive" for r in items) for items in totals]
+    if len(deltas) != len(pairs) or min(samples) < 10:
+        blocked = blocked or "insufficient_test_evidence"
+    evaluate = not blocked and (adjusted > 0 or mean(deltas) > 0)
+    return {"source": source, "projects": len(pairs), "difficulty": difficulty, "axis": axis(baseline, candidate),
+            "from": baseline, "to": candidate, "baseline_tasks": len(totals[0]), "candidate_tasks": len(totals[1]),
+            "technical_results": [dict(Counter(r["technical_status"] for r in items)) for items in totals],
+            "matched_test_projects": len(deltas), "test_pass_rate_delta": mean(deltas) if deltas else None,
+            "adjusted_saving_seconds": adjusted, "blocked": blocked,
+            "action": "evaluate_only" if evaluate else "collect"}

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Offline lifecycle hooks for direct turns. Persist only bounded metadata."""
-from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,8 @@ import uuid
 
 import adaptive as a
 import monitor
-from classification import RESULTS, classify, correction, difficulty
+from classification import RESULTS, classify, correction, difficulty, refine
+from evidence import inspect_turn
 
 
 def transcript(host, event):
@@ -24,71 +24,6 @@ def transcript(host, event):
     path = Path(raw).resolve()
     if root.resolve() in path.parents and path.suffix == ".jsonl" and path.is_file():
         return path
-
-
-def usage(host, event, path, offset, started):
-    model, effort = event.get("model"), event.get("effort")
-    totals = a.Usage()
-    if path is None:
-        return model, effort if effort in a.EFFORTS else None, totals.values
-    missing_start = offset is None
-    offset = offset or 0
-    turn = event.get("turn_id")
-    messages = {}
-    seen = set()
-    with path.open("rb") as stream:
-        # A Codex turn_context can precede UserPromptSubmit. Match its exact turn ID.
-        start = max(0, offset - 1048576) if host == "codex" and turn else offset
-        if start:
-            stream.seek(start - 1)
-            if stream.read(1) != b"\n":
-                stream.readline()
-        for line in stream:
-            try:
-                entry = json.loads(line)
-            except (ValueError, UnicodeError):
-                continue
-            if not isinstance(entry, dict):
-                continue
-            kind = entry.get("type")
-            if host == "codex":
-                payload = entry.get("payload")
-                if not turn or not isinstance(payload, dict) or payload.get("turn_id") != turn:
-                    continue
-                if kind == "turn_context":
-                    model, effort = payload.get("model", model), payload.get("effort")
-                elif kind == "token_usage_record":
-                    model = payload.get("model", model)
-                    # The last counter is cumulative within a turn.
-                    counters = payload.get("turn_token_usage") or {}
-                    totals = a.Usage()
-                    totals.feed({"type": "turn.completed", "usage": counters}, "codex")
-                    if counters.get("total_tokens") is not None:
-                        totals.values["tokens"] = a.valid_number(counters["total_tokens"], "tokens")
-                    if model:
-                        seen.add(model)
-            elif (kind == "assistant" and entry.get("sessionId") == event["session_id"]
-                  and not entry.get("isSidechain")):
-                if missing_start:
-                    try:
-                        if datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp() < started:
-                            continue
-                    except (KeyError, ValueError, TypeError):
-                        continue
-                message = entry.get("message") or {}
-                if not message.get("model") or message["model"].startswith("<"):
-                    continue
-                model, effort = message["model"], entry.get("effort")
-                seen.add(model)
-                if message.get("id"):
-                    messages[message["id"]] = message.get("usage")
-    if len(seen) > 1:
-        return None, None, {}  # Do not assign a mixed turn to the final model.
-    if messages and all(isinstance(item, dict) for item in messages.values()):
-        totals = a.Usage()
-        for item in messages.values():
-            totals.feed({"type": "result", "usage": item}, "claude")
-    return model, effort if effort in a.EFFORTS else None, totals.values
 
 
 def handle(host, event):
@@ -109,18 +44,25 @@ def handle(host, event):
         def log(name, metadata=None):
             monitor.log(db, scope, host, name, now, metadata)
         if kind == "UserPromptSubmit":
-            if row and turn and row["run"] == turn:
+            if turn and ((row and row["run"] == turn) or db.execute(
+                    "SELECT 1 FROM runs WHERE id=?", (turn,)).fetchone()):
                 return
             raw = event.get("prompt") or ""
-            prompt = raw[:512].strip().casefold()
+            prompt = raw[:2048].strip().casefold()
             outcome = RESULTS.get(prompt.rstrip("!. ")) if len(raw) < 512 else None
             previous = row and row["finished"] and 0 <= now - row["finished"] <= 86400
             if outcome:
+                if turn and not db.execute("INSERT OR IGNORE INTO feedback_turns VALUES (?)", (turn,)).rowcount:
+                    return
                 if not previous:
                     return
                 task = row["task"]
-                db.execute("DELETE FROM active_turns WHERE session=?", (session,))
-                if not db.execute("INSERT OR IGNORE INTO outcomes VALUES (?,?,?,?,?)",
+                # Keep the completed task available for an explicit correction.
+                # A new direct reply can revise a prior direct verdict, never a manual check.
+                if not db.execute("""INSERT INTO outcomes VALUES (?,?,?,?,?)
+                                  ON CONFLICT(scope, task_id) DO UPDATE SET
+                                  outcome=excluded.outcome,updated=excluded.updated
+                                  WHERE outcomes.evidence='user:direct' AND outcomes.outcome!=excluded.outcome""",
                                   (scope, task, outcome, "user:direct", now)).rowcount:
                     return
                 log("feedback", row)
@@ -147,21 +89,35 @@ def handle(host, event):
                 return
             task = row["task"]
             log("stop", row)
-            if kind != "Stop" or not 0 <= now - row["started"] <= 86400:
-                log({"Interrupt":"interrupted", "StopFailure":"technical_failure"}.get(kind, "expired"), row)
+            if not 0 <= now - row["started"] <= 86400:
+                log("expired", row)
                 db.execute("DELETE FROM active_turns WHERE session=?", (session,))
                 return
-            model, effort, metrics = usage(host, event, path, row["offset"], row["started"])
+            model, effort, metrics, signals = inspect_turn(host, event, path, row["offset"], row["started"])
+            if kind != "Stop" and (not model or not any(value is not None for value in metrics.values())):
+                log("interrupted" if kind == "Interrupt" else "technical_failure", row)
+                db.execute("DELETE FROM active_turns WHERE session=?", (session,))
+                return
             if not model:
                 log("mixed_models" if not metrics else "missing_model", row)
                 db.execute("DELETE FROM active_turns WHERE session=?", (session,))
                 return
-            a.record(workspace, host, dict(id=row["run"], task_id=task, role=row["role"], context=row["context"],
+            role, context, level = row["role"], row["context"], row["difficulty"]
+            basis = "retry"
+            if task == row["run"]:
+                role, context, level, basis = refine(role, context, level, signals.counts)
+            a.record(workspace, host, dict(id=row["run"], task_id=task, role=role, context=context,
                      provider=host, model=model, effort=effort, duration_seconds=now-row["started"],
-                     difficulty=row["difficulty"], classifier="explicit" if os.getenv("ARCH_ADVISOR_DIFFICULTY")
-                     in a.DIFFICULTIES else "rules-v1", usage_source="hook", exit_code=0, **metrics), connection=db)
-            db.execute("UPDATE active_turns SET finished=? WHERE session=?", (now, session))
+                     difficulty=level, classifier="explicit" if os.getenv("ARCH_ADVISOR_DIFFICULTY")
+                     in a.DIFFICULTIES else "rules-v2", usage_source="hook",
+                     exit_code={"Stop": 0, "Interrupt": 130, "StopFailure": 1}[kind], **metrics), connection=db,
+                     observation=(signals.status() if kind == "Stop" else "inconclusive", basis, signals.counts))
+            db.execute("UPDATE active_turns SET finished=?,role=?,context=?,difficulty=? WHERE session=?",
+                       (now, role, context, level, session))
+            row = db.execute("SELECT * FROM active_turns WHERE session=?", (session,)).fetchone()
             log("recorded", row)
+            if kind != "Stop":
+                return
         else:
             return
     if outcome:
@@ -174,7 +130,18 @@ def handle(host, event):
     else:
         with a.connect() as db:
             rows, _ = a.tasks(db, scope, 30, row["role"], row["context"])
-        timing = a.timing_review(rows)
+            settings = a.preferences(db, scope)
+            if signals.status() != "inconclusive":
+                peers = monitor.peer_scopes(db, host, scope, now-30*86400)
+                projects = [rows] + [a.tasks(db, peer, 30, row["role"], row["context"])[0] for peer in peers]
+                for item in a.advisory(rows, projects, settings):
+                    samples = item["baseline_tasks"] + item["candidate_tasks"]
+                    if (item["difficulty"] == row["difficulty"] and item["action"] == "evaluate_only"
+                            and samples % 10 == 0):
+                        item.update(role=row["role"], context=row["context"])
+                        return notice(item, "Test evidence suggests evaluation only",
+                                      f'{samples} tasks, {item["projects"]} project(s)')
+        timing = a.timing_review(rows, settings)
         if timing.get("to") and timing["samples"] % 10 == 0:
             return notice(timing, "Faster in observed turns. Check quality before switching", "timing only")
 

@@ -45,7 +45,7 @@ else:
     if os.environ.get('MOCK_INVALID_JSON'):
         print('OK')
     else:
-        print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': bool(os.environ.get('MOCK_IS_ERROR')), 'result': value, 'modelUsage': {{'claude-opus-observed': {{}}}}}}))
+        print(os.environ.get('MOCK_JSON') or json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': bool(os.environ.get('MOCK_IS_ERROR')), 'result': value, 'modelUsage': {{'claude-opus-observed': {{}}}}}}))
 sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
 """.format(python=sys.executable)
         for name in ("codex", "claude"):
@@ -171,6 +171,21 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
         self.assertEqual(self.opinion("--provider", "claude", "--dry-run").returncode, 0)
         self.assertEqual(self.cli("opinion", "--cd", str(self.workspace), prompt="").returncode, 2)
         self.assertEqual(self.calls(), [])
+
+    def test_claude_usage_tracks_actual_model_including_failures(self):
+        import sqlite3
+        self.env["ARCH_ADVISOR_TELEMETRY"] = "1"
+        for code, models in ((0, ["A"]), (9, ["B"]), (0, ["A", "B"])):
+            self.env["MOCK_EXIT"] = str(code)
+            self.env["MOCK_JSON"] = json.dumps(dict(type="result", subtype="success", result="OK",
+                modelUsage={m: {} for m in models}, usage=dict(input_tokens=2, output_tokens=3,
+                cache_read_input_tokens=0, cache_creation_input_tokens=0)))
+            result = self.opinion("--provider", "claude")
+            self.assertEqual(result.returncode, code)
+        db = sqlite3.connect(self.base/"adaptive-state/history.sqlite3")
+        self.addCleanup(db.close)
+        rows = [json.loads(row[0]) for row in db.execute("SELECT payload FROM runs ORDER BY rowid")]
+        self.assertEqual([(r["model"], r["exit_code"], r["tokens"]) for r in rows], [("A", 0, 5), ("B", 9, 5)])
 
     def test_exact_exit_code_and_no_advice_from_failure(self):
         self.env["MOCK_EXIT"] = "9"

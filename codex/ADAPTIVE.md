@@ -24,8 +24,9 @@ when the host emits a corresponding event. They cannot establish acceptance.
 A missing effort excludes direct turns from model/effort advice. Plugin CLI
 workers use their own collector and suppress nested session hooks.
 
-Direct classes use a short local Portuguese/English prefix heuristic, optionally
-including a named programming language. For example, `corrige ... Python` maps to
+Direct classes use local Portuguese and English rules on the first 2,048
+characters, including indirect requests, questions and version control.
+A named language can narrow the class. For example, `corrige ... Python` maps to
 `routine/direct-implementation-python`. Other requests may fall into
 `session/direct-general`. Review the grouping before drawing conclusions.
 The collector retains no prompt, answer, transcript path or code. Session IDs
@@ -41,6 +42,48 @@ for evaluation only. The hook checks for a timing notice every ten combined
 samples. Verified feedback can surface a change immediately. These offline
 comparisons use observed IDs and saved subscriptions. Confirm current access
 before switching. Direct suggestions always require manual model selection.
+
+## Reading automatic evidence
+
+Each segment has `signals` counts for test commands, passes, failures,
+inconclusive results, edits, reviews and reads. Its `technical_results` count
+tasks by last technical state. Codex requires a matching turn and completed
+item ID. Claude pairs a tool call and its result by ID in the same session
+after submission, excluding sidechains. Duplicate items count once. Missing
+or partial evidence remains inconclusive. The reader never runs transcript
+commands or stores their arguments, output, file names or tool IDs.
+
+Recognized runners include pytest, Python unittest, npm test, Go and Cargo.
+Only a literal test invocation with a matching completion status and a
+recognizable test summary establishes a pass or failure. Compound scripts,
+missing results, empty suites and background jobs may be inconclusive. An
+edit invalidates earlier passes. A pass after failure or a correction counts
+as `recovered`, separately from `passed`. The test may exercise only part
+of the requirement. Explicit verification controls acceptance, even when
+the tests disagree. Inferred direct retries preserve explicit feedback.
+
+`advisory` compares the latest direct option with observed alternatives in
+the same application, role, class and known difficulty. It shows matched
+task counts, technical outcomes and average time saved. Cross-project
+comparisons require at least two local projects, each with both options.
+Each project has equal weight after pairing. Projects without an established
+host, missing efforts and single-option projects contribute no comparison.
+A suggestion to evaluate requires at least ten conclusive technical results
+per option across the matched projects, both sides tested in each, no
+slower project, technical regression, explicit rejection or reversal of
+the savings direction. These observations can prompt an evaluation only.
+They never produce a proposal, change a setting or add a verified acceptance.
+
+`consumption` groups actual attempts in the last 30 days by provider, model
+and effort. `host_consumption` includes other local projects linked to the
+same host by hook history. Neither reports project identifiers. Each resource
+shows `samples`, the `measured` subtotal and a `total` only with full coverage.
+`new_tokens` subtracts cache reads once from total tokens, so it includes
+output and cache writes. `uncached_input_tokens` subtracts cached reads from
+Codex input and uses Claude's separate input counter. Missing reads leave
+the derived difference unknown. Measured
+failed attempts and retries count against the model that ran them. This is
+separate from the initial-option task accounting used to compare strategies.
 
 ## Diagnose and compare
 
@@ -59,8 +102,13 @@ without a schema selector for Codex CLI 0.169.0. In testing, selecting the
 portable schema on that release hid all three hooks from hooks/list.
 
 Use `--difficulty simple|standard|complex|unknown` with run, opinion, run-lane.sh
-or capture. The environment equivalent is `ARCH_ADVISOR_DIFFICULTY`. The lane
-and direct collectors classify a short prompt prefix locally before execution.
+or capture. The environment equivalent is `ARCH_ADVISOR_DIFFICULTY`. Lane and direct collectors look for complexity cues such as concurrency or
+migration, and simple cues such as spelling or a rename. Other specific
+requests default to standard. A successful edit, review, test invocation or
+read can disambiguate a generic request at completion, in that order. The
+`intent_sources` and `classifiers` counts distinguish these rules, ambiguous
+requests and explicit difficulty. Neither elapsed time nor a failed test
+increases difficulty.
 The original difficulty stays with a retry. Explicit follow-ups such as
 `tenta de novo` within 24 hours reuse the preceding direct task in that session.
 A correction triggers reassessment. Short standalone feedback remains separate.
@@ -110,7 +158,7 @@ Without an ID, each invocation is a separate task. Without a class, it is
 `general`; create narrower classes for meaningful comparisons. Separate review
 and verification jobs need their own IDs. Retry/escalation attempts share an ID,
 are attributed to the **initial** role/model/effort, and include all attempts'
-resources. Starting another attempt invalidates earlier feedback.
+resources. Another manually recorded or CLI attempt invalidates earlier feedback.
 
 Record `accepted` only after checking task acceptance criteria, tests and relevant
 review evidence. `rejected` means the completed task failed those criteria;
