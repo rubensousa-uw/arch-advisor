@@ -5,7 +5,8 @@ import copy
 import json
 import os
 from pathlib import Path
-import re
+import catalog
+from catalog import EFFORTS
 import select
 import shlex
 import signal
@@ -16,14 +17,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = ROOT / "config/defaults.json"
 LANES = ("routine", "complex", "second-opinion")
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODELS = {
     "codex": ("gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"),
     "claude": ("opus", "sonnet", "haiku"),
 }
 
 
-class ConfigError(Exception):
+class ConfigError(ValueError):
     pass
 
 
@@ -67,7 +67,7 @@ def validate(config):
             selections = (lane,)
         for selection in selections:
             model = selection["model"]
-            if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}", model):
+            if not catalog.valid_id(model):
                 raise ConfigError(f"{name}: invalid model ID (use an ID or alias, without spaces)")
             effort = selection["effort"]
             if effort is not None and effort not in EFFORTS:
@@ -205,13 +205,34 @@ def picker(title, options, current):
         sys.stdout.flush()
 
 
+def pick_option(title, provider, choice, allowed=None):
+    cache = catalog.read()
+    models = list(cache.get("accounts", {}).get(provider, {}).get("models", {}) or MODELS[provider])
+    if cache.get("available") is not None:
+        models = [m for m in models if m in cache["available"].get(provider, [])]
+    if choice["model"] not in models:
+        models.append(choice["model"])
+    model = picker(f"{title} — {provider} model", models + ["custom"], choice["model"])
+    if model == "custom":
+        model = input("Model ID: ").strip()
+    if not catalog.valid_id(model):
+        raise ConfigError("Invalid model ID")
+    levels = allowed(model, cache) if allowed else catalog.levels(provider, model, cache=cache)
+    effort = picker(f"{title} — default effort", ["inherit", *(levels or [])], choice["effort"] or "inherit")
+    return dict(provider=provider, model=model, effort=None if effort == "inherit" else effort)
+
+
 def configure():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ConfigError("configure needs an interactive terminal. Use show or set for noninteractive access.")
     config, _ = load_user()
     print(f"User settings: {user_path()}\nProject overrides are not edited. No model calls are made.")
     while True:
-        action = picker("Configure", ["Routine", "Complex", "Second opinion", "Save and exit", "Cancel", "Suggest models (Artificial Analysis)"], "Routine")
+        action = picker("Configure", ["Routine", "Complex", "Second opinion", "Save and exit", "Cancel", "Suggest models (Artificial Analysis)", "Refresh catalog"], "Routine")
+        if action == "Refresh catalog":
+            update = catalog.refresh()
+            print(update.get("refresh_status") or update.get("status"))
+            continue
         if action == "Suggest models (Artificial Analysis)":
             import recommend
             recommend.main([])
@@ -231,20 +252,8 @@ def configure():
             provider = picker("Second opinion — provider", ["codex", "claude"], lane["provider"])
             lane["provider"] = provider
         choice = lane[provider] if name == "second-opinion" else lane
-        models = list(MODELS[provider])
-        if choice["model"] not in models:
-            models.append(choice["model"])
-        model = picker(f"{action} — {provider} model", models + ["custom"], choice["model"])
-        if model == "custom":
-            model = input("Model ID: ").strip()
-        draft = copy.deepcopy(config)
-        draft_lane = draft["lanes"][name]
-        draft_choice = draft_lane[provider] if name == "second-opinion" else draft_lane
-        draft_choice["model"] = model
-        validate(draft)
-        effort = picker(f"{action} — default effort", ["inherit", *EFFORTS], choice["effort"] or "inherit")
-        draft_choice["effort"] = None if effort == "inherit" else effort
-        config = draft
+        selected = pick_option(action, provider, choice)
+        choice.update(model=selected["model"], effort=selected["effort"])
 
 
 def set_preference(args):
@@ -266,6 +275,8 @@ def set_preference(args):
         choice["model"] = args.model
     if args.effort is not None:
         choice["effort"] = None if args.effort == "inherit" else args.effort
+    provider, model, effort, _ = selection(merge(config, saved), args.lane, args.provider)
+    catalog.check(provider, model, effort)
     save_user(saved)
     print(f"Saved {user_path()}")
 
@@ -334,6 +345,7 @@ def execute(argv, workspace, prompt, timeout):
 
 def invocation(args, config, name, workspace, probe=False):
     provider, model, effort, timeout = selection(config, name, getattr(args, "provider", None) if name == "second-opinion" else None, args.effort)
+    catalog.check(provider, model, effort)
     sandbox = "read-only" if name == "second-opinion" or probe else "workspace-write"
     with tempfile.TemporaryDirectory(prefix="arch-advisor-") as scratch:
         final = Path(scratch) / "final.txt"
@@ -488,7 +500,7 @@ def main():
             return 0 if all(code == 0 for code in codes) else 1
         name = "second-opinion" if args.action == "opinion" else args.lane
         return invocation(args, config, name, workspace)
-    except (ConfigError, recommend.RecommendationError) as error:
+    except (ConfigError, ValueError, recommend.RecommendationError) as error:
         print(f"ARCH ADVISOR REPORT\nSTATUS: configuration-error\nEXIT_CODE: 4\nREASON: {error}", file=sys.stderr)
         return 4
     except OSError as error:

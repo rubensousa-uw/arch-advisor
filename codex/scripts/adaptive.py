@@ -15,21 +15,21 @@ import sqlite3
 from statistics import NormalDist, mean
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 
 import monitor
+import catalog
+import claude_config
+from catalog import EFFORTS, atomic_write, state_dir
 import comparisons
 from evidence import SIGNALS, STATUSES
 from classification import DIFFICULTIES, difficulty as infer_difficulty
 
 ROLES = ("session", "routine", "complex", "second-opinion", "verification")
 PROVIDERS = ("claude", "codex", "opencode")
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 METRICS = ("duration_seconds", "tokens", "api_cost_usd", "quota_units")
 BREAKDOWN = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
-ROOT = Path(__file__).resolve().parents[1]
 
 
 class AdaptiveError(Exception):
@@ -42,10 +42,6 @@ def digest(value):
 
 def workspace_id(workspace):
     return digest(str(Path(workspace).resolve()))
-
-
-def state_dir():
-    return Path(os.environ.get("ARCH_ADVISOR_STATE_DIR", str(Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "arch-advisor")))
 
 
 @contextmanager
@@ -67,6 +63,7 @@ def connect():
           PRIMARY KEY(scope, task_id));
         CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, scope TEXT NOT NULL,
           status TEXT NOT NULL, payload TEXT NOT NULL, updated REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS policies (scope TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS runs_scope ON runs(scope, created);
     """)
@@ -446,7 +443,9 @@ def feedback_summary(workspace, host, task_id, parser, *, local=False, observati
             if pending:
                 best = max(pending, key=comparisons.preference)
                 decision.update(action="recommend_change", to=best["to"], reason=best["reason"],
-                                proposal_id=best["id"], axis=best["axis"], per_accepted=best["per_accepted"])
+                                proposal_id=best["id"], axis=best["axis"], per_accepted=best["per_accepted"],
+                                baseline_tasks=best["baseline"]["tasks"], candidate_tasks=best["candidate"]["tasks"],
+                                quality_bound=best["quality_difference_lower_bound"])
         except (AdaptiveError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
             summary["comparison_status"] = "unavailable"
             decision["action"] = "comparison_unavailable"
@@ -574,7 +573,7 @@ def advisory(group, projects, settings):
     return items
 
 
-def report(workspace, host, parser):
+def report(workspace, host, parser, context="general"):
     with connect() as db:
         scope = scope_id(workspace, host)
         rows, _ = tasks(db, scope, 30)
@@ -597,9 +596,13 @@ def report(workspace, host, parser):
     for row in rows:
         categories[row["role"], row["context"]].append(row)
     result = []
+    benchmark = evaluations(workspace, host, context, rows, categories=categories)
     for group in categories.values():
         last = max(group, key=lambda r: r["last_attempt_at"])
         summary = feedback_summary(workspace, host, last["task_id"], parser, local=True, observations=group)
+        evaluation = next((e for e in benchmark["categories"] if e["role"] == last["role"] and e["context"] == last["context"]), None)
+        if evaluation:
+            summary["evaluation"] = evaluation
         summary["timing"] = timing_review(group, settings)
         summary["advisory"] = advisory(group, projects, settings)
         details = defaultdict(list)
@@ -610,8 +613,9 @@ def report(workspace, host, parser):
                  **comparisons.describe(items, (*METRICS, *BREAKDOWN)))
             for (level, choice), items in sorted(details.items())]
         result.append(summary)
+    benchmark.pop("categories")
     return {"host": host, "window_days": 30, "hook_events": dict(events), "consumption": actual,
-            "host_consumption": host_actual,
+            "host_consumption": host_actual, "evaluations": benchmark,
             "excluded_turns": [dict(row) for row in exclusions], "categories": result}
 
 
@@ -626,15 +630,10 @@ def current(workspace, host, role, context="general"):
         except advisor.ConfigError as error:
             raise AdaptiveError(str(error)) from None
         return {"provider": provider, "model": model, "effort": effort}
-    scripts = ROOT.parent / "scripts"
-    if not (scripts / "lane.sh").exists():
-        raise AdaptiveError("Claude package is not installed alongside this helper")
-    path = subprocess.run([str(scripts / "lane.sh"), "config-path"], cwd=workspace, capture_output=True, text=True, check=True).stdout.strip()
     key = "2nd-advisor" if role == "second-opinion" else role
-    raw = subprocess.run([sys.executable, str(scripts / "native-config.py"), path, key], cwd=workspace,
-                         env={**os.environ, "ARCH_ADVISOR_TASK_CLASS": context},
-                         capture_output=True, text=True, check=True)
-    entry = json.loads(raw.stdout)["lanes"][key]
+    path = claude_config.config_path(workspace)
+    base = claude_config.base_config(path, key, workspace)
+    entry = claude_config.categories(base, workspace, context)["lanes"][key]
     return {"provider": "codex", "model": entry["model"], "effort": entry.get("default_effort")}
 
 
@@ -661,6 +660,17 @@ def availability(args):
 def supported(host, role, choice):
     return role in ("routine", "complex", "second-opinion") and (
         choice["provider"] == "codex" or host == "codex" and role == "second-opinion" and choice["provider"] == "claude")
+
+
+def evidenced_baseline(rows, configured, eligible, allowed=None):
+    if configured in eligible:
+        return configured
+    choices = [o for o in rows if (allowed is None or (o["option"]["provider"], o["option"]["model"]) in allowed)
+               and (configured is None or all(o["option"][k] == configured[k] for k in ("provider", "model")))]
+    matching = [o for o in choices if o["option"] in eligible]
+    if matching or (choices and configured is None):
+        return max(matching or choices, key=lambda o: (o["last_attempt_at"], o["task_id"]))["option"]
+    return configured
 
 
 def propose(args, *, local=False):
@@ -699,13 +709,7 @@ def propose(args, *, local=False):
         if not getattr(args, "current", None):
             _, supported_groups, _ = analyze(observations, args.role, args.context, args.metric,
                                               args.quota_key, args.min_samples, args.confidence)
-            eligible_choices = [g["option"] for g in supported_groups]
-            if configured not in eligible_choices:
-                choices = [o for o in observations if (o["option"]["provider"], o["option"]["model"]) in allowed
-                           and (configured is None or all(o["option"][k] == configured[k] for k in ("provider", "model")))]
-                matching = [o for o in choices if o["option"] in eligible_choices]
-                if matching or (choices and configured is None):
-                    baseline_choice = max(matching or choices, key=lambda o: (o["last_attempt_at"], o["task_id"]))["option"]
+            baseline_choice = evidenced_baseline(observations, configured, [g["option"] for g in supported_groups], allowed)
         observations = [o for o in observations if (o["option"]["provider"], o["option"]["model"]) in allowed or o["option"] == baseline_choice]
         comparison_window = "all_assessed_in_window"
         if baseline_choice is not None and args.metric == "duration_seconds" and len({r["difficulty"] for r in observations}) == 1:
@@ -778,22 +782,9 @@ def propose(args, *, local=False):
                    and p["quality_difference_lower_bound"] >= 0 and p["from"] == p["configured"]]
         if pending and not args.catalog:
             winner = max(pending, key=comparisons.preference)
+            verify_account(args, winner)
             result["auto_applied"] = accept(args, winner["id"], allowed)
     return result
-
-
-def atomic_write(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".adaptive-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
 
 
 def change_project(workspace, host, role, choice, context="general"):
@@ -808,6 +799,7 @@ def change_project(workspace, host, role, choice, context="general"):
     data = json.loads(before) if before is not None else {}
     if host == "codex":
         import advisor
+        catalog.check(**choice)
         patch = data.setdefault("categories", {}).setdefault(context, {})
         lane = patch.setdefault("lanes", {}).setdefault(role, {})
         if role == "second-opinion":
@@ -820,13 +812,12 @@ def change_project(workspace, host, role, choice, context="general"):
         except advisor.ConfigError as error:
             raise AdaptiveError(str(error)) from None
     else:
-        scripts = ROOT.parent / "scripts"
-        path = subprocess.run([str(scripts / "lane.sh"), "config-path"], cwd=workspace,
-                              capture_output=True, text=True, check=True).stdout.strip()
+        path = claude_config.config_path(workspace)
         key = "2nd-advisor" if role == "second-opinion" else role
         lane = json.loads(Path(path).read_text())["lanes"][key]
         valid_text(choice["model"], "model")
-        if choice["effort"] is not None and choice["effort"] not in (lane.get("efforts") or []):
+        levels = claude_config.allowed(path, choice["model"], lane.get("efforts"), catalog.read())
+        if choice["effort"] is not None and (lane.get("efforts") is None or choice["effort"] not in (levels or [])):
             raise AdaptiveError("Suggested effort is not declared in this lane; update its allowlist explicitly")
         data.setdefault(context, {})[key] = dict(model=choice["model"], default_effort=choice["effort"])
     after = json.dumps(data, indent=2) + "\n"
@@ -834,22 +825,216 @@ def change_project(workspace, host, role, choice, context="general"):
     return {"before": before, "after_hash": digest(after), "filename": target.name}
 
 
+def local_samples(rows, choice):
+    sample = [r for r in rows if r["option"] == choice]
+    assessed = [r for r in sample if r["outcome"] != "unknown"]
+    return dict(tasks=len(sample), verified=len(assessed),
+                accepted=sum(r["outcome"] == "accepted" for r in assessed),
+                mean_seconds=mean(r["duration_seconds"] for r in sample) if sample else None,
+                mean_tokens=mean(r["tokens"] for r in sample) if sample and all(
+                    r["tokens"] is not None for r in sample) else None)
+
+
+def evaluate(workspace, host, context, role, rows, cache, candidates):
+    group = [r for r in rows if r["role"] == role and r["context"] == context]
+    configured = current(workspace, host, role, context)
+    if not configured and not group and context == "general":
+        direct = [r for r in rows if r["role"] == role and r["source"] == "hook"
+                  and r["last_option"]["provider"] == host and r["context"].startswith("direct-")]
+        if direct:
+            context = max(direct, key=lambda r: r["last_attempt_at"])["context"]
+            group = [r for r in direct if r["context"] == context]
+    group = [dict(r, option=catalog.resolved(r["option"], cache)) for r in group]
+    baseline = catalog.resolved(configured, cache)
+    counts = defaultdict(int)
+    for task in group:
+        if task["outcome"] != "unknown" and (task["source"] != "hook" or task["option"]["effort"] is not None):
+            counts[json.dumps(task["option"], sort_keys=True)] += 1
+    verified = [json.loads(k) for k, n in counts.items() if n >= 10]
+    if baseline:
+        baseline = evidenced_baseline(group, baseline, verified)
+    elif group:
+        baseline = catalog.resolved(max(group, key=lambda r: r["last_attempt_at"])["last_option"], cache)
+    benchmark = cache["benchmark"]
+    floor = benchmark["thresholds"][role]
+    result = {"role": role, "context": context, "from": baseline, "configured": configured,
+              "action": "keep", "baseline": local_samples(group, baseline), **floor}
+    if context.startswith("direct-") and not group:
+        return dict(result, reason="no_observed_task")
+    eligible = [r for r in candidates if r["intelligence"] >= floor["min_intelligence"]]
+    if not eligible:
+        return dict(result, reason="no_eligible_model")
+    if configured and host == "claude":
+        path = claude_config.config_path(workspace)
+        key = "2nd-advisor" if role == "second-opinion" else role
+        declared = claude_config.read_object(path)["lanes"][key].get("efforts")
+        eligible = [r for r in eligible if r["option"]["provider"] != "codex" or r["option"]["effort"] is None
+                    or r["option"]["effort"] in (claude_config.allowed(path, r["option"]["model"], declared, cache) or [])]
+        if not eligible:
+            return dict(result, reason="lane_restriction")
+    # Prefer an actionable comparison. A manual-only winner must not displace a valid lane.
+    routed = [r for r in eligible if supported(host, role, r["option"])] if configured else [
+        r for r in eligible if r["option"]["provider"] == host]
+    winner = min(routed or eligible, key=lambda r: (r["cost_per_task_usd"], -r["intelligence"],
+                                                   r["option"]["model"], r["option"]["effort"] or ""))
+    choice = winner["option"]
+    before = next((r for r in candidates if r["option"] == baseline), None)
+    if baseline == choice:
+        return dict(result, reason="already_selected")
+    if before and before["intelligence"] >= floor["min_intelligence"] and (
+            before["cost_per_task_usd"] < winner["cost_per_task_usd"] or
+            before["cost_per_task_usd"] == winner["cost_per_task_usd"] and before["intelligence"] >= winner["intelligence"]):
+        return dict(result, reason="no_reference_gain")
+    if any(t["option"] == choice and (t["outcome"] == "rejected" or t["attempts"] > 1
+            or t["technical_status"] in ("failed", "recovered")) for t in group):
+        return dict(result, reason="local_regression")
+    if baseline in verified and len(verified) >= 2:
+        return dict(result, reason="use_verified_comparison")
+    reference = dict(source=benchmark["source"], version=benchmark["version"], before=before, after=winner,
+                     intelligence_delta=winner["intelligence"] - before["intelligence"] if before else None,
+                     saving_usd_per_task=before["cost_per_task_usd"] - winner["cost_per_task_usd"] if before else None)
+    scope = scope_id(workspace, host)
+    notice_id = digest(["benchmark", scope, role, context, baseline, choice])
+    revision = digest(group)
+    identity = [notice_id, configured, reference, floor, revision, benchmark["updated"]]
+    return dict(result, action="evaluate_only", kind="benchmark", notice_id=notice_id, id=digest(identity)[:20], host=host, to=choice,
+                candidate=local_samples(group, choice), reference=reference, generated_at=benchmark["updated"], revision=revision,
+                reason="insufficient_verified_evidence", route_supported=bool(configured and routed),
+                local_gains={"quality": None, "duration_seconds": None, "tokens": None, "quota_units": None})
+
+
+def evaluations(workspace, host, context, rows=None, notify=False, categories=()):
+    cache = catalog.read()
+    candidates = catalog.eligible(cache)
+    result = dict(status=cache.get("status", {"catalog": "empty"}), updated=cache.get("benchmark", {}).get("updated"),
+                  new=cache.get("new", []), stale=catalog.due(cache), roles=[], categories=[],
+                  cost_basis="AA API benchmark USD per task. Local quality, time and usage gains are unknown.")
+    if not candidates:
+        return result
+    scope = scope_id(workspace, host)
+    with connect() as db:
+        if rows is None:
+            rows, _ = tasks(db, scope, 30)
+        settings = preferences(db, scope)
+        if notify:
+            active = db.execute("SELECT role,context FROM active_turns WHERE session=?", (notify,)).fetchone()
+            categories = [tuple(active)] if active else []
+        roles = [(role, context) for role in ROLES]
+        for role, category in dict.fromkeys([*categories, *roles]):
+            try:
+                item = evaluate(workspace, host, category, role, rows, cache, candidates)
+            except (AdaptiveError, OSError, ValueError, TypeError, KeyError):
+                item = dict(role=role, context=category, action="keep", reason="configuration_unavailable")
+            if category == context:
+                result["roles"].append(item)
+            if (role, category) in categories:
+                result["categories"].append(item)
+            if item["action"] != "evaluate_only":
+                continue
+            if not permitted(settings, item, item["from"], item["to"]):
+                item.update(status="rejected")
+                if settings:
+                    for prior in settings[1]:
+                        if prior.get("notice_id") == item["notice_id"]:
+                            item["id"] = prior["id"]
+                            break
+                continue
+            db.execute("INSERT OR IGNORE INTO proposals VALUES (?,?,?,?,?)",
+                       (item["id"], scope, "pending", json.dumps(item), time.time()))
+            stored = db.execute("SELECT status FROM proposals WHERE id=?", (item["id"],)).fetchone()
+            item.update(status=stored[0])
+            if stored[0] == "pending":
+                if notify and (item["from"] or item["route_supported"]) and db.execute(
+                        "INSERT OR IGNORE INTO notices VALUES (?)", (item["notice_id"],)).rowcount:
+                    result.setdefault("notices", []).append(item)
+    return result
+
+
+def check_evaluation(args, value, db, scope):
+    cache = catalog.read()
+    rows, _ = tasks(db, scope, 30)
+    item = evaluate(args.cd, args.host, value["context"], value["role"], rows, cache, catalog.eligible(cache)) if cache.get("benchmark") else {}
+    if (item.get("id") != value["id"] or item.get("generated_at") != value["generated_at"]
+            or item.get("revision") != value["revision"]
+            or item.get("route_supported") != value["route_supported"]):
+        raise AdaptiveError("Benchmark, availability, configuration or evidence changed. Run report again.")
+    if not permitted(preferences(db, scope), value, value["from"], value["to"]):
+        raise AdaptiveError("This option is excluded by a previous decision")
+
+
+def verify_account(args, value):
+    provider, model, effort = (value["to"][key] for key in ("provider", "model", "effort"))
+    if args.catalog:
+        if (provider, model) not in availability(args)[0]:
+            raise AdaptiveError("Model excluded from supplied catalog")
+    if args.providers and provider not in args.providers:
+        raise AdaptiveError("Model excluded from selected availability")
+    if args.available:
+        allowed = json.loads(args.available.read_text()).get(provider, [])
+        if not isinstance(allowed, list) or model not in allowed:
+            raise AdaptiveError("Model excluded from selected availability")
+    if provider != "opencode":
+        try:
+            models, _ = catalog.discover(provider)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+            raise AdaptiveError("Could not verify the current account catalog") from None
+        matches = catalog.aliases(provider, model, models) or [model]
+        if any(m not in models or (effort is not None and effort not in models[m]) for m in matches):
+            raise AdaptiveError("Model or effort no longer available")
+
+
+def configure_project(args):
+    import advisor
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise AdaptiveError("Use configure from an interactive terminal")
+    valid_text(args.context, "task class")
+    role = advisor.picker("Project lane", [*advisor.LANES, "Cancel"], "routine")
+    if role == "Cancel":
+        return {"status": "cancelled"}
+    before = current(args.cd, args.host, role, args.context)
+    if not before:
+        raise AdaptiveError("This context is manual")
+    path = claude_config.config_path(args.cd)
+    key = "2nd-advisor" if role == "second-opinion" else role
+    declared = claude_config.read_object(path)["lanes"][key].get("efforts")
+    choice = advisor.pick_option(role, "codex", before, lambda model, cache: claude_config.allowed(path, model, declared, cache))
+    if advisor.picker(f"Save {choice['model']} / {choice['effort'] or 'inherit'} for {args.context}?", ["Cancel", "Save"], "Cancel") == "Save":
+        change_project(args.cd, args.host, role, choice, args.context)
+        return {"status": "saved", "to": choice}
+    return {"status": "cancelled"}
+
+
 def accept(args, proposal_id, allowed=None):
-    allowed = allowed if allowed is not None else availability(args)[0]
     scope = scope_id(args.cd, args.host)
     with connect() as db:
+        def pending():
+            row = db.execute("SELECT payload FROM proposals WHERE id=? AND scope=? AND status='pending'",
+                             (proposal_id, scope)).fetchone()
+            if not row:
+                raise AdaptiveError("No pending proposal with this ID in this project/host")
+            return json.loads(row[0])
+        value = pending()
+        if value.get("kind") == "benchmark":
+            if not 0 <= time.time() - value["generated_at"] < catalog.DAY:
+                raise AdaptiveError("Benchmark proposal expired. Refresh and run report again.")
+            verify_account(args, value)
+        elif allowed is None:
+            allowed = availability(args)[0]
+            if value["route_supported"] and not args.catalog:
+                verify_account(args, value)
         db.execute("BEGIN IMMEDIATE")
-        stored = db.execute("SELECT * FROM proposals WHERE id=? AND scope=?", (proposal_id, scope)).fetchone()
-        if not stored or stored["status"] != "pending":
-            raise AdaptiveError("No pending proposal with this ID in this project/host")
-        value = json.loads(stored["payload"])
-        _, revision = tasks(db, scope, value["days"], value["role"], value["context"])
-        if "axis" not in value or revision != value["revision"] or time.time() - value["generated_at"] > 86400:
-            raise AdaptiveError("Evidence changed or proposal expired; run suggest again")
-        if current(args.cd, args.host, value["role"], value["context"]) != value["configured"]:
-            raise AdaptiveError("Current lane changed since the suggestion; run suggest again")
-        if (value["to"]["provider"], value["to"]["model"]) not in allowed:
-            raise AdaptiveError("Suggested model is no longer in the selected available catalog")
+        if pending() != value:
+            raise AdaptiveError("Proposal changed. Run report again.")
+        if value.get("kind") == "benchmark":
+            check_evaluation(args, value, db, scope)
+        else:
+            _, revision = tasks(db, scope, value["days"], value["role"], value["context"])
+            if "axis" not in value or revision != value["revision"] or time.time() - value["generated_at"] > 86400:
+                raise AdaptiveError("Evidence changed or proposal expired; run suggest again")
+            if current(args.cd, args.host, value["role"], value["context"]) != value["configured"]:
+                raise AdaptiveError("Current lane changed since the suggestion; run suggest again")
+            if (value["to"]["provider"], value["to"]["model"]) not in allowed:
+                raise AdaptiveError("Suggested model is no longer in the selected available catalog")
         if not value["route_supported"]:
             db.execute("UPDATE proposals SET status='accepted-manual',updated=? WHERE id=?", (time.time(), proposal_id))
             return {"id": proposal_id, "status": "accepted-manual", "to": value["to"],
@@ -893,6 +1078,8 @@ def decide(args):
             if row["status"] not in ("pending", "rejected") and not (row["status"] == "undone" and args.action == "reopen"):
                 raise AdaptiveError("Only pending/rejected proposals can be rejected or reopened")
             status = "rejected" if args.action == "reject" else "pending"
+        if args.action == "reopen":
+            db.execute("DELETE FROM notices WHERE id=?", (json.loads(row["payload"]).get("notice_id", args.id),))
         db.execute("UPDATE proposals SET status=?,updated=? WHERE id=?", (status, time.time(), args.id))
     return {"id": args.id, "status": status}
 
@@ -920,7 +1107,11 @@ def build_parser(default_host):
     outcome.add_argument("--evidence", required=True, help="Short local test/run/review reference, not raw output")
     health = sub.add_parser("doctor", help="Read hook health and coverage for both hosts without creating history")
     health.add_argument("--inspect", action="store_true", help="Ask installed clients for Codex hook trust and Claude login status")
-    sub.add_parser("report", help="Offline timings and verified advice by category; never applies changes")
+    sub.add_parser("catalog", help="Show cached models, efforts and benchmark status")
+    sub.add_parser("refresh", help="Refresh client and AA data without inference").add_argument("--available", type=Path)
+    if default_host == "claude":
+        sub.add_parser("configure", help="Choose a project model and effort").add_argument("--context", default="general")
+    sub.add_parser("report", help="Offline timings and advice by category").add_argument("--context", default=os.getenv("ARCH_ADVISOR_TASK_CLASS", "general"))
     listing = sub.add_parser("history")
     listing.add_argument("--days", type=int, default=30)
     suggestion = sub.add_parser("suggest", help="Personal frontier and evidence-backed change proposals")
@@ -963,7 +1154,13 @@ def main(argv=None, default_host="codex"):
             if args.inspect:
                 monitor.inspect_clients(args.cd, value)
         elif args.action == "report":
-            value = report(args.cd, args.host, parser)
+            value = report(args.cd, args.host, parser, valid_text(args.context, "task class"))
+        elif args.action == "catalog":
+            value = catalog.read()
+        elif args.action == "refresh":
+            value = catalog.refresh(available=json.loads(args.available.read_text()) if args.available else None)
+        elif args.action == "configure":
+            value = configure_project(args)
         elif args.action == "record":
             value = record(args.cd, args.host, json.loads(args.file.read_text()))
         elif args.action == "feedback":
@@ -999,6 +1196,8 @@ def main(argv=None, default_host="codex"):
                 value = {"auto_adjust": bool(row and row[0]), "trigger": "suggest command", "scope": "project"}
         print(json.dumps(value, indent=2, ensure_ascii=False))
         return 0
+    except (KeyboardInterrupt, EOFError):
+        return 130
     except (AdaptiveError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, AdaptiveError) else "Invalid local data or unavailable configuration; no raw content logged"
         print("arch-advisor adaptive: " + message, file=sys.stderr)

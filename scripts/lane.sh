@@ -89,13 +89,13 @@ case "$cmd" in
     require_lane "$lane"
     data=$(effective_config "$lane") || { rc=$?; exit "$rc"; }
     model=$(printf '%s\n' "$data" | jq -r --arg l "$lane" '.lanes[$l].model')
-    if jq -e --arg l "$lane" '.lanes[$l].efforts == null' "$CONFIG" >/dev/null 2>&1; then
+    if printf '%s\n' "$data" | jq -e --arg l "$lane" '.lanes[$l].efforts == null' >/dev/null 2>&1; then
       die "effort rungs for '$model' (lane '$lane') are not declared in $CONFIG. Omit the effort flag so codex uses your own default, or declare the rungs once you have confirmed them." 4
     fi
-    if jq -e --arg l "$lane" --arg e "$effort" '.lanes[$l].efforts | index($e)' "$CONFIG" >/dev/null 2>&1; then
+    if printf '%s\n' "$data" | jq -e --arg l "$lane" --arg e "$effort" '.lanes[$l].efforts | index($e)' >/dev/null 2>&1; then
       exit 0
     fi
-    valid=$(jq -r --arg l "$lane" '.lanes[$l].efforts | join(", ")' "$CONFIG")
+    valid=$(printf '%s\n' "$data" | jq -r --arg l "$lane" '.lanes[$l].efforts | join(", ")')
     die "effort '$effort' is not supported by $model (lane '$lane'). Declared rungs: $valid. Refusing rather than rounding." 4
     ;;
 

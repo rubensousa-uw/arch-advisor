@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only model suggestions from AA's cost/intelligence Pareto frontier."""
 import argparse
+import catalog as account
 from datetime import datetime, timezone
 import getpass
 import json
@@ -167,9 +168,14 @@ def normalized(value):
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
+def benchmark_effort(name):
+    match = re.search(r"\((" + "|".join(account.EFFORTS) + r")(?:, [^()]*)?\)$", name, re.I)
+    return match.group(1).lower() if match else None
+
+
 def model_name(model):
     # Strip only reasoning labels, never version dates or Preview/Free/Contributor.
-    name = re.sub(r"\s*\((?:max|xhigh|high|medium|low|non-reasoning|reasoning)(?:, [^()]*)?\)$",
+    name = re.sub(r"\s*\((?:" + "|".join(account.EFFORTS) + r"|non-reasoning|reasoning)(?:, [^()]*)?\)$",
                   "", model["name"], flags=re.I)
     return normalized(name)
 
@@ -201,7 +207,7 @@ def available_models(catalog, providers, override=None):
             if (model.get("tool_call") is not True or not isinstance(modalities, dict)
                     or not isinstance(modalities.get("output"), list) or "text" not in modalities["output"]):
                 continue
-            if not isinstance(model_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/+@-]+", model_id):
+            if not account.valid_id(model_id):
                 continue
             keys = {normalized(model_id)}
             canonical = model.get("canonical_model_id")
@@ -304,12 +310,11 @@ def lane_recommendations(frontier, host, thresholds):
         # Route support describes execution; it must never filter the ranking.
         access = next((a for a in selected["access"] if a["provider"] in providers), selected["access"][0]) if selected else None
         supported = bool(access and access["provider"] in providers)
-        effort = re.search(r"\((low|medium|high|xhigh|max)(?:, [^()]*)?\)$", selected["name"], re.I) if selected else None
         result.append({"lane": lane, "component": component, "role": role,
                        "policy": "cheapest_above_quality_floor", **threshold, "route_supported": supported,
                        "invocation": invocation if supported else access["provider"] + " manually; plugin route unavailable" if access else "—",
                        "route_when": route_when, "model": selected, "access": access,
-                       "benchmark_effort": effort.group(1).lower() if effort else None,
+                       "benchmark_effort": benchmark_effort(selected["name"]) if selected else None,
                        "reason": "Cheapest Pareto model meeting the quality floor" if selected else
                                  "No model in your active subscriptions meets this quality floor; no automatic downgrade"})
     return result

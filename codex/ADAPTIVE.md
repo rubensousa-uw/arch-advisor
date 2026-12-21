@@ -4,6 +4,41 @@ Use AA to shortlist models before you have local evidence. Use `adaptive` to
 compare what actually worked in this project, role and task class. Neither
 approach proves an account's entitlement or remaining subscription quota.
 
+## Daily catalog and benchmark decisions
+
+Both hosts share `catalog.json` in the private Arch Advisor state directory.
+On ordinary prompt submission or completion a detached worker checks the
+saved subscription profile, or tries Codex and Claude if no profile exists.
+It runs `codex debug models` and a Claude initialize control request in a
+temporary directory without sending a prompt. It stores model IDs and effort
+levels, refresh status, timestamps and matched AA metrics. It discards raw CLI
+responses. Calls to AA use `ARTIFICIAL_ANALYSIS_API_KEY` or macOS Keychain.
+The worker sends no personal history to AA. No background key prompt is needed.
+
+An exclusive lock and a 24-hour interval also cover failures. Missing keys or
+failed sources leave the last successful data available for inspection.
+The `catalog` command reads that cache. `refresh` retries immediately.
+`refresh --available ids.json` restricts automatic comparisons to a provider
+map such as `{"codex":["gpt-6-luna"]}` until the next explicit refresh.
+OpenCode Go requires a selected subscription and explicit IDs, uses models.dev
+to match releases and always requires manual action. Set
+`ARCH_ADVISOR_REFRESH=0` before launch to suppress background updates and
+benchmark alerts while retaining measurement. `ARCH_ADVISOR_TELEMETRY=0`
+suppresses both. Neither changes hook trust.
+
+Read `report --context CLASS` (default `general`) for five role comparisons and
+per-category evidence. `evaluations.new` shows additions since the previous
+successful discovery, including models without scores. A proposal prefers a
+compatible route above the role's AA quality floor. Unknown local improvements
+remain null. Verified comparisons take priority. `evaluate_only` proposals from
+AA never enter auto-adjust. Alerts contain IDs scoped to the project and host.
+
+Use `accept ID`, `reject ID`, `reopen ID` and `undo ID` with this package's
+adaptive helper. Acceptance rechecks the account, evidence, current configuration
+and benchmark freshness. Run a fresh report after changes. Direct, session,
+verification and unsupported routes record a manual decision without edits.
+Only supported lanes write the project's matching category.
+
 ## Automatic collection in both hosts
 
 Restart Claude Code after updating. In Codex, review the plugin hooks under

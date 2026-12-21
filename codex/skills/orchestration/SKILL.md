@@ -12,6 +12,10 @@ The bundled runner is `../../scripts/advisor.py` relative to this skill director
 Resolve its absolute path from this SKILL.md location; do not assume a repository
 checkout or a particular plugin cache version. Use Python 3.10 or later.
 
+Use `python3 <runner> adaptive catalog` to check discovered models and
+supported efforts. Use `adaptive report` for daily benchmark proposals and
+verified comparisons. Only explicit acceptance applies a benchmark proposal.
+
 Inspect the effective configuration in the intended workspace:
 
 ```sh

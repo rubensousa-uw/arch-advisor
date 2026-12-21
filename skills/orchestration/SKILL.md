@@ -55,9 +55,13 @@ rung that is adequate for the task.
 | `high` | Ordinary features with a couple of design decisions left to the lane; most routine work with real logic in it |
 | `xhigh` | Tricky logic, multi-file changes with interactions, the second attempt after a spec correction |
 | `max` | The hardest single-lane tasks: concurrency, security-sensitive paths, gnarly debugging |
-| `ultra` | Maximum reasoning plus codex's own internal task delegation — slow and token-hungry. **Disabled in the shipped config**; it has to be added to a lane's `efforts` before you can route to it. |
+| `ultra` / `persistent` | Use only when the effective lane lists the requested level. |
 
-**Which rungs a given lane actually accepts is configuration, not doctrine.** `lane.sh list` prints the declared rungs per lane; as shipped, all three Codex lanes declare `low` through `max`; `ultra`, `none` and `minimal` are omitted. GPT-6 Luna does not support `ultra`. A lane refuses an undeclared rung rather than rounding it — the codex CLI itself does *not* validate effort names client-side, so this check is the only thing standing between a typo and a mid-run API rejection. A task that seems to need a rung the default lane lacks is a task for a lane that has it.
+Check `scripts/lane.sh list` in the project for effective efforts. The account
+catalog updates daily. Use `scripts/adaptive.py catalog` to see discoveries and
+`scripts/adaptive.py configure` in a terminal to select project settings.
+Never apply a benchmark proposal without an explicit decision.
+
 
 An explicit or saved default effort is refused when the lane declares
 `efforts: null`; it is never silently dropped. Omission uses the saved default

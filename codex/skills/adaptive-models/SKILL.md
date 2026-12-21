@@ -3,6 +3,16 @@ name: adaptive-models
 description: Compare locally measured model usage and verified outcomes, show personal Pareto suggestions for active subscriptions, and accept or reject project model changes. Use when the user asks to learn from their usage, inspect evidence or manage auto-adjust.
 ---
 
+Use `python3 ../../scripts/adaptive.py --cd PROJECT report` (resolve the path
+from this skill) for cached account-aware comparisons. Inspect `evaluations.new`,
+`evaluations.roles`, category `evaluation` and refresh status. Use `catalog` for
+model-specific effort lists and `refresh` for an explicit update without inference.
+Give verified local recommendations priority. Label AA-only proposals as trials,
+include the ID, route, sample counts and unknown local gains. Only an explicit
+decision authorizes `accept ID` or `reject ID` through the same helper.
+Use `python3 ../../scripts/advisor.py configure` for the terminal picker.
+Only offer efforts supported by the selected provider and model.
+
 Resolve `../../scripts/adaptive.py` relative to this file. It uses Python's standard
 library and local SQLite; no inference or AA key is needed. Read
 `../../ADAPTIVE.md` for commands, evidence policy and collection limits.

@@ -1,7 +1,7 @@
 {
   "config_version": 1,
   "_comment": "Codex lanes. Native /config plugin options override legacy user selections and shipped defaults. ARCH_ADVISOR_CONFIG and project .arch-advisor/lanes.json have priority. The second-opinion display name retains the stable 2nd-advisor key.",
-  "_efforts_note": "All shipped Codex lanes declare low, medium, high, xhigh and max. none, minimal and ultra are intentionally omitted. Earlier repository CLI probes (Astra on 2026-09-05, Luna on 2026-09-22) reported additional options, including none/ultra on Luna; those historical results do not change this allowlist. Live model access and accepted efforts depend on the account and CLI. scripts/smoke.sh probes one declared effort per lane.",
+  "_efforts_note": "Fallback efforts for custom or undiscovered models. The account catalog supplies model-specific levels. A null declaration disables explicit effort.",
   "lanes": {
     "routine": {
       "agent": "implementer-routine",

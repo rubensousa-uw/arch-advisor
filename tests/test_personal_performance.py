@@ -23,7 +23,7 @@ class PerformanceTests(unittest.TestCase):
         self.work = Path(tmp.name)
         env = patch.dict(os.environ, ARCH_ADVISOR_STATE_DIR=str(self.work/"local"),
                          CODEX_HOME=str(self.work/"codex"), CLAUDE_CONFIG_DIR=str(self.work/"claude"),
-                         XDG_CONFIG_HOME=str(self.work/"profile"), ARCH_ADVISOR_TELEMETRY="1",
+                         XDG_CONFIG_HOME=str(self.work/"profile"), ARCH_ADVISOR_TELEMETRY="1", ARCH_ADVISOR_REFRESH="0",
                          ARCH_ADVISOR_DIFFICULTY="", ARCH_ADVISOR_NESTED="0")
         env.start()
         self.addCleanup(env.stop)

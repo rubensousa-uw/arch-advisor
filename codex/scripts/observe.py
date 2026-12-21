@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline lifecycle hooks for direct turns. Persist only bounded metadata."""
+"""Lifecycle hooks for direct turns. Persist only bounded metadata."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import time
 import uuid
 
 import adaptive as a
+import catalog
 import monitor
 from classification import RESULTS, classify, correction, difficulty, refine
 from evidence import inspect_turn
@@ -31,6 +32,42 @@ def handle(host, event):
             or event.get("agent_id") or not event.get("session_id") or not event.get("cwd")):
         return
     kind = event["hook_event_name"]
+    message = measure(host, event, kind)
+    if kind not in ("UserPromptSubmit", "Stop") or os.getenv("ARCH_ADVISOR_REFRESH") == "0":
+        return message
+    try:
+        catalog.schedule()
+        if not message:
+            context = os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
+            workspace = Path(event["cwd"])
+            session = a.digest([a.scope_id(workspace, host), event["session_id"]])
+            report = a.evaluations(workspace, host, a.valid_text(context, "task class"), notify=session)
+            if report.get("notices"):
+                parts = [benchmark_notice(item) for item in report["notices"]]
+                return ("Arch Advisor · Evaluate only · AA reference, local gains unknown · " + " · ".join(parts)
+                        + " · adaptive report / accept ID / reject ID")
+    except Exception:
+        pass  # A refresh failure must never interfere with turn measurement.
+    return message
+
+
+def benchmark_notice(item):
+    def label(option):
+        return f'{option["model"]}/{option["effort"] or "inherit"}' if option else "unknown"
+    ref = item["reference"]
+    target = ref["after"]
+    route = "" if item["route_supported"] else " manual"
+    change = " (baseline AA unknown)"
+    if ref["before"]:
+        saving = ref["saving_usd_per_task"]
+        price = f'${abs(saving):.4f} {"more" if saving < 0 else "saved"}' if saving else "same price"
+        change = f' ({ref["intelligence_delta"]:+g} points, {price})'
+    return (f'{item["role"]}/{item["context"]}{route} {label(item["from"])} → {label(item["to"])} '
+            f'AA {target["intelligence"]:g} ${target["cost_per_task_usd"]:.4f}/task{change} '
+            f'verified n={item["baseline"]["verified"]}/{item["candidate"]["verified"]} [{item["id"]}]')
+
+
+def measure(host, event, kind):
     workspace = Path(event["cwd"])
     scope = a.scope_id(workspace, host)
     session = a.digest([scope, event["session_id"]])
@@ -124,7 +161,18 @@ def handle(host, event):
         summary = a.feedback_summary(workspace, host, task, a.build_parser(host), local=True)
         decision = summary["recommendation"]
         if decision["action"] == "recommend_change":
-            return notice(decision, "Verified results suggest", decision["proposal_id"])
+            with a.connect() as db:
+                if not db.execute("INSERT OR IGNORE INTO notices VALUES (?)", (decision["proposal_id"],)).rowcount:
+                    return
+            savings = decision["per_accepted"].get("duration_seconds")
+            detail = f'{savings["saved"]:+.1f}s saved per acceptance' if savings else "time unknown"
+            tokens = decision["per_accepted"].get("tokens")
+            if tokens:
+                difference = tokens["saved"]
+                detail += f' · {abs(difference):.1f} tokens {"more" if difference < 0 else "saved"} per acceptance'
+            detail += (f' · quality lower bound {decision["quality_bound"]:+.1%} · '
+                       f'n={decision["baseline_tasks"]}/{decision["candidate_tasks"]} · {decision["proposal_id"]}')
+            return notice(decision, "Verified results suggest", detail)
         if decision["action"] == "evaluate_alternative":
             return f"Arch Advisor · {row['role']}/{row['context']} · performance declined. Compare another setting."
     else:

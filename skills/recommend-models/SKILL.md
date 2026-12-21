@@ -3,6 +3,17 @@ name: recommend-models
 description: Suggest models for the user's Claude, Codex and optional OpenCode Go access using live Artificial Analysis intelligence versus cost-per-task Pareto data. Use for model selection and subscription-aware candidate comparisons, without changing execution lanes.
 ---
 
+Use `python3 ../../scripts/adaptive.py --cd PROJECT report` (resolve the path
+from this skill) for cached account-aware comparisons. Inspect `evaluations.new`,
+`evaluations.roles`, category `evaluation` and refresh status. Use `catalog` for
+model-specific effort lists and `refresh` for an explicit update without inference.
+Give verified local recommendations priority. Label AA-only proposals as trials,
+include the ID, route, sample counts and unknown local gains. Only an explicit
+decision authorizes `accept ID` or `reject ID` through the same helper.
+For a dynamic Claude project picker use the helper's `configure --context CLASS`
+in a terminal. In chat, show cached Codex IDs and the chosen model's supported
+efforts. Keep the static `/config` and session choices separate.
+
 Resolve `../../scripts/recommend.py` relative to this file. The helper needs
 Python 3.10+ and an AA API key. It checks `ARTIFICIAL_ANALYSIS_API_KEY` first, then
 macOS Keychain; reuse either without prompting. Never ask for a key in chat. The

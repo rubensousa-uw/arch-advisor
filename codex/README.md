@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.5.0
+# Arch Advisor for Codex — 1.6.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -18,6 +18,31 @@ are saved separately, so switching to Claude and back preserves each model and
 effort. `opus` is a moving Claude alias; use a full model ID to pin a version.
 An Astra review has a fresh context but belongs to the same model family as the
 coordinator. Claude provides a cross-provider review.
+
+## Daily model updates
+
+Normal activity starts a background check at most once per 24 hours across
+both clients. It reads CLI model lists without inference and fetches Artificial
+Analysis (AA) benchmarks when a key is available. The next hook can show a
+proposal ID. No prompt, project history or code goes to AA. Use
+`ARCH_ADVISOR_REFRESH=0` to disable background checks and benchmark notices.
+`ARCH_ADVISOR_TELEMETRY=0` also disables automatic collection.
+
+Run these from the project with the relevant installed package path.
+
+```sh
+python3 /path/to/plugin/scripts/adaptive.py refresh
+python3 /path/to/plugin/scripts/adaptive.py catalog
+python3 /path/to/plugin/scripts/adaptive.py report --context general
+python3 /path/to/plugin/scripts/adaptive.py accept ID
+```
+
+Check `evaluations.new`, `evaluations.roles` and each category's `evaluation`
+before deciding. Use `reject ID`, `reopen ID` or `undo ID` with the same helper.
+AA proposals invite evaluation. AA prices are benchmark API costs per task.
+Local quality, time and quota gains need separate evidence. Only explicit
+acceptance writes a supported project lane. Direct turns, session choices and
+verification stay manual. See [daily checks](ADAPTIVE.md#daily-catalog-and-benchmark-decisions).
 
 ## Personal usage and change suggestions
 
@@ -78,11 +103,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.5.0 and the
+Use the `installedPath` returned at installation. For version 1.6.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.5.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.6.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 
@@ -223,8 +248,11 @@ Example project override:
 }
 ```
 
-Effort values are `low`, `medium`, `high`, `xhigh`, `max`, or JSON `null` for
-inheritance. The allowlist validates local input; live model support may differ.
+The `configure` menu reads the shared account catalog. Choose **Refresh catalog**
+to update it now. Efforts include `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+`max`, `ultra` and `persistent` when listed by the client. JSON `null` inherits
+the provider default. Undiscovered or custom IDs retain the legacy low-to-max list.
+Execution validates the selected model and effort, including task overrides.
 `timeout_seconds` is an integer from 1 to 86400. Factory caps are 600 seconds for
 routine, 1800 for complex and 900 for second opinion.
 

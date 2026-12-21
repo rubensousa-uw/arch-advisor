@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.8.0** at the
-repository root and **Codex 1.5.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.9.0** at the
+repository root and **Codex 1.6.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Astra **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -26,6 +26,31 @@ This is a fork of [DannyMac180/fable-advisor](https://github.com/DannyMac180/fab
 Codex models, allowed reasoning efforts and wall-clock caps are resolved at runtime
 by `scripts/lane.sh`; explicit task effort overrides saved defaults and is
 validated before a call.
+
+## Daily model updates
+
+Normal activity starts a background check at most once per 24 hours across
+both clients. It reads CLI model lists without inference and fetches Artificial
+Analysis (AA) benchmarks when a key is available. The next hook can show a
+proposal ID. No prompt, project history or code goes to AA. Use
+`ARCH_ADVISOR_REFRESH=0` to disable background checks and benchmark notices.
+`ARCH_ADVISOR_TELEMETRY=0` also disables automatic collection.
+
+Run these from the project with the relevant installed package path.
+
+```sh
+python3 /path/to/plugin/scripts/adaptive.py refresh
+python3 /path/to/plugin/scripts/adaptive.py catalog
+python3 /path/to/plugin/scripts/adaptive.py report --context general
+python3 /path/to/plugin/scripts/adaptive.py accept ID
+```
+
+Check `evaluations.new`, `evaluations.roles` and each category's `evaluation`
+before deciding. Use `reject ID`, `reopen ID` or `undo ID` with the same helper.
+AA proposals invite evaluation. AA prices are benchmark API costs per task.
+Local quality, time and quota gains need separate evidence. Only explicit
+acceptance writes a supported project lane. Direct turns, session choices and
+verification stay manual. See [daily checks](codex/ADAPTIVE.md#daily-catalog-and-benchmark-decisions).
 
 ## Personal usage and change suggestions
 
@@ -78,7 +103,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.8.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.9.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash
@@ -91,6 +116,10 @@ sudo apt install jq python3 coreutils
 Requires **Claude Code 2.1.271 or later** for native plugin pickers. Check
 `claude --version`; update Claude Code first if needed with `claude update`.
 
+For a dynamic project menu, ask `arch-advisor:adaptive-models` to show the
+account catalog or run `python3 /path/to/plugin/scripts/adaptive.py configure --context general`
+in a terminal. Confirming Save writes only the selected project's Claude category.
+
 Inside Claude Code, open **`/config`** and find the **arch-advisor** option rows.
 There are model and default effort lists for **Routine**, **Complex** and
 **Second opinion**, plus a custom model ID field for each lane. These are native
@@ -100,8 +129,9 @@ tokens, or run a conversational skill. `/arch-advisor:configure` has been remove
 - Model: choose `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`, or `custom`. For
   `custom`, fill the lane's custom model ID field, then select `custom`. Future
   IDs need no plugin update.
-- Effort: choose `low`, `medium`, `high`, `xhigh`, `max`, or `inherit` to use the
-  global Codex default.
+- The static effort list includes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`, `ultra` and `persistent`. Choose a level shown by `scripts/lane.sh list`
+  for your model, or `inherit` for the global Codex default.
 - `default` preserves the previous lane setting, or the shipped setting if none
   exists. This keeps configurations from 6.2.x working until you change them.
 
@@ -295,18 +325,15 @@ entries; adding a lane also requires an agent definition under `agents/`.
 }
 ```
 
-All shipped Codex lanes declare `low`, `medium`, `high`, `xhigh` and `max`.
-`none`, `minimal` and `ultra` are omitted. Earlier repository CLI probes
-(Astra on 2026-09-05, Luna on 2026-09-22) reported additional options, including
-`none`/`ultra` on Luna; those historical observations do not enable them here.
-CLI settings and API model support can differ; see the
-[official model guidance](https://learn.chatgpt.com/docs/models) for current support.
+Shipped lanes use the discovered efforts for each model, falling back to
+`low`, `medium`, `high`, `xhigh` and `max` for custom or undiscovered IDs.
+Explicit lane files restrict the discovered choices to their declared efforts.
 `efforts: null` means undeclared. When neither a task effort nor a saved default
 exists, callers omit the flag and report that Codex used its own default. An
 explicit or saved effort is rejected before any Codex call when the allowlist is
 null; declare the rungs to enable it. A
 requested effort is never silently dropped. Account access and accepted efforts should be checked
-with a live smoke test; local validation only enforces the declared allowlist.
+with a live smoke test if needed. Smoke tests use inference.
 
 `ARCH_ADVISOR_CONFIG` and project configurations take priority over native user
 preferences. Use `lane.sh list` in the target workspace to check the actual

@@ -106,7 +106,7 @@ print('OK')
     def test_invalid_custom_or_saved_options_fail_before_codex(self):
         for values in ({'routine_model': 'custom'},
                        {'routine_model': 'custom', 'routine_custom_model': '$(touch secret)'},
-                       {'routine_model': 'unknown-choice'}, {'routine_effort': 'ultra'},
+                       {'routine_model': 'unknown-choice'}, {'routine_effort': 'bogus'},
                        {'routine_model': None}):
             with self.subTest(values=values):
                 self.options(values)

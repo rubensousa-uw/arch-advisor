@@ -364,11 +364,24 @@ class AdaptiveTests(unittest.TestCase):
         self.assertEqual(enabled.returncode, 0, enabled.stderr)
         self.seed()
         output = io.StringIO()
-        with contextlib.redirect_stderr(output):
+        with contextlib.redirect_stderr(output), patch.object(adaptive.catalog, 'discover',
+                                                            return_value=({'gpt-new': ['high']}, [])):
             report = self.propose()
         self.assertIn('WARNING', output.getvalue())
         self.assertEqual(report['auto_applied']['status'], 'accepted')
         self.assertEqual(adaptive.current(self.work, 'codex', 'routine'), self.new)
+
+    def test_live_accept_and_auto_refuse_retired_model(self):
+        self.seed()
+        item = self.propose()['suggestions'][0]
+        with patch.object(adaptive, 'availability', return_value=(self.allowed, [])), \
+             patch.object(adaptive.catalog, 'discover', return_value=({'gpt-new': ['low']}, [])):
+            with self.assertRaises(adaptive.AdaptiveError):
+                adaptive.accept(self.args, item['id'])
+            self.run_cli('auto-adjust', 'enable', '--acknowledge')
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(adaptive.AdaptiveError):
+                adaptive.propose(self.args)
+        self.assertEqual(adaptive.current(self.work, 'codex', 'routine'), self.baseline)
 
     def test_offline_catalog_never_auto_applies(self):
         self.run_cli('auto-adjust', 'enable', '--acknowledge')

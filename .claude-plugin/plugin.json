@@ -1,6 +1,6 @@
 {
   "name": "arch-advisor",
-  "version": "6.8.0",
+  "version": "6.9.0",
   "description": "Native model and effort settings in Claude Code /config for routine, complex and second-opinion Codex lanes. Your Claude session model stays under /model.",
   "author": {
     "name": "Ruben Sousa",
@@ -41,7 +41,7 @@
     "routine_effort": {
       "type": "string",
       "title": "Routine — effort por defeito",
-      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING indicado na tarefa tem prioridade.",
+      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
       "options": [
         "default",
         "inherit",
@@ -49,7 +49,11 @@
         "medium",
         "high",
         "xhigh",
-        "max"
+        "max",
+        "none",
+        "minimal",
+        "ultra",
+        "persistent"
       ],
       "default": "default"
     },
@@ -75,7 +79,7 @@
     "complex_effort": {
       "type": "string",
       "title": "Complex — effort por defeito",
-      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING indicado na tarefa tem prioridade.",
+      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
       "options": [
         "default",
         "inherit",
@@ -83,7 +87,11 @@
         "medium",
         "high",
         "xhigh",
-        "max"
+        "max",
+        "none",
+        "minimal",
+        "ultra",
+        "persistent"
       ],
       "default": "default"
     },
@@ -109,7 +117,7 @@
     "second_opinion_effort": {
       "type": "string",
       "title": "Second opinion — effort por defeito",
-      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING indicado na tarefa tem prioridade.",
+      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
       "options": [
         "default",
         "inherit",
@@ -117,7 +125,11 @@
         "medium",
         "high",
         "xhigh",
-        "max"
+        "max",
+        "none",
+        "minimal",
+        "ultra",
+        "persistent"
       ],
       "default": "default"
     }

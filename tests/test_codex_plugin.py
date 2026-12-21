@@ -12,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "codex/scripts/advisor.py"
+sys.path.insert(0, str(ROOT / "codex/scripts"))
 spec = importlib.util.spec_from_file_location("codex_advisor", RUNNER)
 advisor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(advisor)
@@ -151,7 +152,7 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
         self.assertNotEqual(self.cli("set", "routine", "--provider", "claude").returncode, 0)
 
     def test_invalid_settings_fail_before_provider_without_exposing_unrelated_values(self):
-        for data in ("{broken", json.dumps({"unexpected": "PRIVATE_VALUE"}), json.dumps({"lanes": {"routine": {"model": "--shell injection"}}}), json.dumps({"lanes": {"complex": {"effort": "ultra"}}}), json.dumps({"lanes": {"routine": {"timeout_seconds": True}}})):
+        for data in ("{broken", json.dumps({"unexpected": "PRIVATE_VALUE"}), json.dumps({"lanes": {"routine": {"model": "--shell injection"}}}), json.dumps({"lanes": {"complex": {"effort": "bogus"}}}), json.dumps({"lanes": {"routine": {"timeout_seconds": True}}})):
             self.settings.parent.mkdir(parents=True, exist_ok=True)
             self.settings.write_text(data)
             result = self.opinion()
