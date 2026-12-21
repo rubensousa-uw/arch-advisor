@@ -68,11 +68,18 @@ The collector retains no prompt, answer, transcript path or code. Session IDs
 are hashed. It runs offline with no additional inference. Host versions and
 transcript delays can affect availability. External CLI work still needs capture.
 
-An explicit standalone reply within 24 hours in the same session can assess
-the preceding turn. Examples include `funcionou`, `resolvido`, ✅, `não funcionou`,
-`não resolveu` and ❌. Existing manual checks take precedence. No reply is
-required for measurement. Silence and a successful command do not confirm
-quality. With ten complete turns per option, timing can flag a faster alternative
+An explicit opening verdict can assess the preceding completed direct task in
+the same application, project and session within 24 hours. For example,
+`Funcionou, obrigado! Agora testa em Python.` accepts the task and records
+a new test request. `That didn't work. Please try again.` rejects the task
+and links a retry. A later `It worked!` can revise that verdict. A standalone
+verdict adds no attempt. Manual checks always take precedence.
+The rules recognize a limited set of Portuguese and English phrases and actions.
+They skip ambiguous confirmations such as `Funcionou?`, `ok`, `thanks` and
+`funcionou mas falha`. Silence, passing tests and moving on to a commit do
+not establish acceptance. Earlier prompts are never reclassified.
+
+With ten complete turns per option, timing can flag a faster alternative
 for evaluation only. The hook checks for a timing notice every ten combined
 samples. Verified feedback can surface a change immediately. These offline
 comparisons use observed IDs and saved subscriptions. Confirm current access
@@ -88,7 +95,8 @@ after submission, excluding sidechains. Duplicate items count once. Missing
 or partial evidence remains inconclusive. The reader never runs transcript
 commands or stores their arguments, output, file names or tool IDs.
 
-Recognized runners include pytest, Python unittest, npm test, Go and Cargo.
+Recognized runners include pytest, Python unittest, Node `--test` (spec and
+TAP summaries), npm test, Vitest, Jest, Playwright, Go, Cargo, Swift and Maven.
 Only a literal test invocation with a matching completion status and a
 recognizable test summary establishes a pass or failure. Compound scripts,
 missing results, empty suites and background jobs may be inconclusive. An
@@ -96,6 +104,17 @@ edit invalidates earlier passes. A pass after failure or a correction counts
 as `recovered`, separately from `passed`. The test may exercise only part
 of the requirement. Explicit verification controls acceptance, even when
 the tests disagree. Inferred direct retries preserve explicit feedback.
+
+A completed task with signal counters and no recognized test command shows
+`not_tested`. A detected test without a reliable result shows `inconclusive`,
+as do older tasks without counters. Each segment and each advisory option
+(`baseline_evidence`, `candidate_evidence`) reports `conclusive_tests` and
+`test_coverage` as a fraction of all tasks. This counts tasks once and excludes
+tasks that switched model or effort during a retry. For conclusive tasks,
+`test_first_pass_rate` counts passes without recovery and `test_pass_rate`
+includes recoveries. Both rates stay null without evidence. `switched_tasks`
+counts tasks with a change, while `escalations` counts each change.
+`retries_per_task` includes extra attempts even when there were no tests.
 
 `advisory` compares the latest direct option with observed alternatives in
 the same application, role, class and known difficulty. It shows matched
@@ -105,9 +124,13 @@ Each project has equal weight after pairing. Projects without an established
 host, missing efforts and single-option projects contribute no comparison.
 A suggestion to evaluate requires at least ten conclusive technical results
 per option across the matched projects, both sides tested in each, no
-slower project, technical regression, explicit rejection or reversal of
-the savings direction. These observations can prompt an evaluation only.
-They never produce a proposal, change a setting or add a verified acceptance.
+slower project, loss of test coverage, increased retries, technical regression,
+candidate switch, explicit candidate rejection or reversal of the savings
+direction. A gain in time, first-pass rate, final pass rate or retries per
+task can prompt an evaluation only. Deltas for rates and retries are candidate
+minus baseline, averaged across matched projects. A positive time saving
+means the candidate was faster.
+Technical comparisons never produce a proposal, change a setting or add a verified acceptance.
 
 `consumption` groups actual attempts in the last 30 days by provider, model
 and effort. `host_consumption` includes other local projects linked to the
@@ -163,8 +186,9 @@ or mixed quota units remain null.
 For each eligible pair, use the same difficulty weights from the combined
 sample. Each difficulty needs the minimum sample count for both options.
 Block unknown difficulty, a reversal between raw and adjusted savings, slower
-segments, first-pass or acceptance regressions and higher cost per accepted
-task on the chosen axis. Compare effort first, then models at the same effort,
+segments, first-pass or acceptance regressions, extra retries per task, a
+candidate that needed another option and higher cost per accepted task on
+the chosen axis. Compare effort first, then models at the same effort,
 then combinations. Token, time and USD savings are displayed where measured,
 with quota only for one common unit. Savings are estimates based on observed
 tasks. No alternate model runs or scheduled changes are required.

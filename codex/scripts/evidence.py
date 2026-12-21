@@ -14,6 +14,8 @@ def command_kind(command):
     """Recognize a single literal invocation. Never interpret shell programs."""
     args = command
     if isinstance(args, list) and args and all(isinstance(s, str) for s in args):
+        if Path(args[0]).name == "apply_patch":
+            return "edits"
         if len(args) == 3 and Path(args[0]).name in ("sh", "bash", "zsh") and args[1] in ("-c", "-lc"):
             args = args[2]
     if isinstance(args, str):
@@ -25,17 +27,20 @@ def command_kind(command):
             return None
         if args[:1] == ["cd"] and args[2:3] == ["&&"]:
             args = args[3:]
-        if any("&" in arg for arg in args):
-            return None
     if not isinstance(args, list) or not args or not all(isinstance(s, str) for s in args):
         return None
-    while args and (args[0] == "env" or re.match(r"^[A-Za-z_]\w*=", args[0])):
-        args = args[1:]
-    if args and Path(args[0]).name == "rtk":
-        args = args[2:] if args[1:2] == ["bypass"] else args[1:]
-        if args[:1] == ["read"]:
-            return "reads"
-    if args[:2] == ["uv", "run"] or args[:2] == ["poetry", "run"]:
+    if any(re.search(r"[;|&\n\r`$<>]", arg) for arg in args):
+        return None
+    while args:
+        if Path(args[0]).name == "rtk":
+            args = args[2:] if args[1:2] == ["bypass"] else args[1:]
+            if args[:1] == ["read"]:
+                return "reads"
+        elif Path(args[0]).name == "env" or re.match(r"^[A-Za-z_]\w*=", args[0]):
+            args = args[1:]
+        else:
+            break
+    if args and Path(args[0]).name in ("uv", "poetry", "pipenv") and args[1:2] == ["run"]:
         args = args[2:]
     if not args:
         return None
@@ -46,35 +51,88 @@ def command_kind(command):
         return "reviews"
     if name == "apply_patch":
         return "edits"
+    if any(arg in ("--help", "--version", "--list", "--listTests", "--collect-only", "--dry-run",
+                   "--no-run", "--showConfig", "--watch", "-h") for arg in args):
+        return None
     if re.fullmatch(r"python(?:3(?:\.\d+)?)?", name):
         args = args[1:]
         while args and args[0] in ("-B", "-u", "-I", "-q"):
             args = args[1:]
         if args[:1] == ["-m"] and args[1:2] in (["pytest"], ["unittest"]):
             return "tests"
-    if (name in ("pytest", "py.test", "jest", "vitest", "phpunit", "rspec") or
-            name in ("go", "cargo", "npm", "pnpm", "yarn", "bun", "dotnet", "swift", "mvn", "gradlew")
-            and (args[1:2] == ["test"] or args[1:3] == ["run", "test"]) or
-            name == "npx" and (args[1:2] in (["jest"], ["vitest"]) or args[1:3] == ["playwright", "test"])):
+    if name in ("npm", "pnpm", "yarn", "bun", "npx", "bunx"):
+        tail = args[1:]
+        if tail[:1] in (["run"], ["exec"], ["dlx"]):
+            tail = tail[1:]
+        if tail[:1] in (["--yes"], ["-y"], ["--"]):
+            tail = tail[1:]
+        if not tail:
+            return None
+        if name not in ("npx", "bunx") and re.fullmatch(r"test(?::[\w.-]+)?", tail[0]):
+            return "tests"
+        if name == "npm" and args[1] != "exec":
+            return None
+        name, args = tail[0], tail
+    if name == "node" and "--test" in args[1:]:
+        if all(arg.startswith("--test-") for arg in args[1:args.index("--test")]):
+            return "tests"
+    if (name in ("pytest", "py.test", "jest", "vitest", "phpunit", "rspec", "mocha") or
+            name in ("go", "cargo", "dotnet", "swift", "mvn", "mvnw", "gradle", "gradlew", "deno", "playwright")
+            and args[1:2] == ["test"]):
         return "tests"
     return None
 
 
 def verdict(output, success):
     """Require a test summary and a compatible process result. Empty suites prove nothing."""
-    if not isinstance(output, str) or success is None:
+    if not isinstance(output, str) or type(success) is not bool:
         return "inconclusive"
-    text = re.sub(r"\x1b\[[0-9;]*m", "", output[-16384:])
-    failed = re.search(r"(?im)\b[1-9]\d* (?:failed|errors?)\b|^FAILED\b|^FAIL(?:\s|$)|test result: FAILED", text)
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output[-16384:]).lower()
+    failed = re.search(r"(?m)\b[1-9]\d* (?:fail|failed|failures?|errors?|failing)\b|^failed(?!:)\b|^fail(?:\s|$)|"
+                       r"test result: failed|\b(?:failures?|failed|errors?): *[1-9]", text)
     if failed:
         return "failed" if not success else "inconclusive"
-    passed = re.search(r"(?im)\b[1-9]\d* (?:passed|passing)\b|^(?-i:ok)[ \t]+[^\s(]+[ \t]+(?:[\d.]+s|\(cached\))|^PASS\s*$|"
-                       r"^Ran [1-9]\d* tests?\b[^\n]*\s+OK\b", text)
-    if not passed or not success or re.search(r"(?i)no tests (?:ran|found|to run)|\[no test files\]", text):
+    if re.search(r"no tests (?:ran|found|to run)|\[no test files\]|ran 0 tests?\b|\b0 total\b|\btotal: *0\b|"
+                 r"\b(?:timed out|interrupted|cancelled by|canceled by|pending execution)\b", text):
         return "inconclusive"
-    ran = re.search(r"Ran (\d+) tests?", text)
-    skipped = re.search(r"skipped=(\d+)", text)
-    return "inconclusive" if ran and skipped and ran[1] == skipped[1] else "passed"
+
+    # Node's spec and TAP reporters print one count per line.
+    counts = re.findall(r"(?m)^[#ℹ] (tests|pass|fail|cancelled|skipped|todo) +(\d+)\s*$", text)
+    if counts:
+        data = {k: int(v) for k, v in counts}
+        total = data.pop("tests", None)
+        if (len(data) + 1 != len(counts) or not {"pass", "fail"} <= data.keys()
+                or total != sum(data.values()) or data.get("cancelled")):
+            return "inconclusive"
+        if data["fail"]:
+            return "inconclusive" if success else "failed"
+        return "passed" if success and data["pass"] else "inconclusive"
+    if not success:
+        return "inconclusive"
+
+    ran = re.search(r"(?m)^ran (\d+) tests?[^\n]*\s+ok\b([^\n]*)", text)
+    if ran:
+        skipped = re.search(r"skipped=(\d+)", ran[2])
+        return "passed" if not skipped or int(skipped[1]) < int(ran[1]) else "inconclusive"
+    java = re.search(r"tests run: (\d+), failures: 0, errors: 0, skipped: (\d+)", text)
+    if java:
+        return "passed" if int(java[1]) > int(java[2]) else "inconclusive"
+    rspec = re.search(r"(?m)^(\d+) examples?, 0 failures?(?:, (\d+) pending)?\s*$", text)
+    if rspec:
+        return "passed" if int(rspec[1]) > int(rspec[2] or 0) else "inconclusive"
+    dotnet = re.search(r"failed: +0, +passed: +(\d+), +skipped: +(\d+), +total: +(\d+)", text)
+    if dotnet and int(dotnet[1]) + int(dotnet[2]) != int(dotnet[3]):
+        return "inconclusive"
+    jest = re.search(r"tests: +([0-9]+) passed, +(\d+) total", text)
+    if jest and int(jest[1]) != int(jest[2]):
+        return "inconclusive"
+    passed = re.search(
+        r"(?m)^[ \t=]*(?:tests?:? +|test result: ok\. +|ok +\| +)?(?:\d+ (?:skipped|failed|ignored)[,;] +)*"
+        r"[1-9]\d* (?:passed|passing)\b|^[ \t]*[1-9]\d* pass\s+0 fail\b|"
+        r"^ok[ \t]+[^\s(]+[ \t]+(?:[\d.]+s|\(cached\))|"
+        r"^ok \([1-9]\d* tests?, \d+ assertions?\)|"
+        r"executed [1-9]\d* tests?, with 0 failures?|failed: +0, +passed: +[1-9]", text)
+    return "passed" if passed else "inconclusive"
 
 
 class Signals:
@@ -88,7 +146,8 @@ class Signals:
         if kind == "tests":
             result = verdict(output, success)
             self.counts[result] += 1
-            self.results[str(command)] = result
+            key = ("pending", self.counts["tests"]) if success is None else str(command)
+            self.results[key] = result
         elif not success:
             return
         elif kind == "edits":
@@ -157,21 +216,33 @@ def inspect_turn(host, event, path, offset, started):
                         totals.values["tokens"] = a.valid_number(counters["total_tokens"], "tokens")
                     if model:
                         models.add(model)
-            elif kind == "event_msg" and p.get("type") == "item_completed":
+            elif kind == "event_msg" and p.get("type") in ("item_started", "item_completed"):
                 item = p.get("item")
                 if not isinstance(item, dict) or not item.get("id") or item["id"] in seen:
                     continue
+                cmd = item.get("command", item.get("argv"))
+                if p["type"] == "item_started":
+                    if item.get("type") == "CommandExecution":
+                        pending[item["id"]] = (command_kind(cmd), cmd)
+                    continue
                 seen.add(item["id"])
+                pair = pending.pop(item["id"], None)
                 status = item.get("status")
                 if item.get("type") == "FileChange" and status == "completed":
                     signals.add("edits", None, None, True)
                 elif item.get("type") == "CommandExecution":
-                    cmd = item.get("command", item.get("argv"))
-                    code = item.get("exit_code")
+                    if cmd is None and pair:
+                        cmd = pair[1]
+                    tool = command_kind(cmd)
+                    if pair and pair[1] is not None and pair[1] != cmd and "tests" in (tool, pair[0]):
+                        signals.add("tests", cmd, None, None)
+                        continue
+                    code = item.get("exit_code", item.get("exitCode"))
                     success = None
-                    if type(code) is int and status in ("completed", "failed"):
-                        success = code == 0 and status == "completed"
-                    signals.add(command_kind(cmd), cmd, item.get("aggregated_output"), success)
+                    if type(code) is int and (status, code == 0) in (("completed", True), ("failed", False)):
+                        success = code == 0
+                    output = item.get("aggregated_output", item.get("aggregatedOutput"))
+                    signals.add(tool, cmd, output, success)
             continue
         if entry.get("sessionId") != event["session_id"] or entry.get("isSidechain"):
             continue
@@ -202,10 +273,15 @@ def inspect_turn(host, event, path, offset, started):
                 error = block.get("is_error")
                 success = not error if isinstance(error, bool) else None
                 details = entry.get("toolUseResult")
-                if isinstance(details, dict) and any(details.get(k) for k in (
-                        "interrupted", "backgroundTaskId", "timedOutAfterMs")):
-                    success = None
                 output = block.get("content")
+                if isinstance(details, dict):
+                    code = details.get("exitCode", details.get("exit_code"))
+                    if type(code) is int:
+                        success = code == 0 if success in (None, code == 0) else None
+                    if any(details.get(k) for k in ("interrupted", "backgroundTaskId", "timedOutAfterMs")):
+                        success = None
+                    if not output:
+                        output = "\n".join(details[k] for k in ("stdout", "stderr") if isinstance(details.get(k), str))
                 if isinstance(output, list):
                     output = "\n".join(b["text"] for b in output if isinstance(b, dict) and isinstance(b.get("text"), str))
                 signals.add(*pair, output, success)

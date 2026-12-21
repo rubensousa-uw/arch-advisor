@@ -127,6 +127,50 @@ class PerformanceTests(unittest.TestCase):
         with a.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0], 0)
 
+    def test_technical_coverage_and_rework_are_separate_from_acceptance(self):
+        def observe_test(model, status, tests, task_id=None):
+            data = dict(role="verification", context="direct-tests", provider="codex", model=model,
+                        effort="high", duration_seconds=10 if model == "A" else 1, exit_code=0,
+                        usage_source="hook", difficulty="standard", task_id=task_id)
+            counts = dict.fromkeys(a.SIGNALS, 0)
+            counts.update(tests=tests)
+            counts[status] = tests
+            return a.record(self.work, "codex", data, observation=(status, "prompt", counts))
+
+        for model in ("B", "A"):
+            for _ in range(10):
+                observe_test(model, "passed", 1)
+            observe_test(model, "inconclusive", 0)
+            observe_test(model, "inconclusive", 1)
+        group = self.report()
+        advice, = group["advisory"]
+        self.assertEqual((advice["action"], group["recommendation"]["action"]), ("evaluate_only", "collect"))
+        candidate = advice["candidate_evidence"]
+        self.assertEqual(candidate["technical_results"], {"passed": 10, "inconclusive": 1, "not_tested": 1})
+        self.assertEqual((candidate["test_coverage"], candidate["test_pass_rate"], candidate["accepted"]), (10/12, 1, 0))
+        self.assertEqual(group["segments"][0]["conclusive_tests"], 10)
+        task = observe_test("B", "inconclusive", 0)
+        observe_test("A", "passed", 1)
+        self.assertEqual(self.report()["advisory"][0]["blocked"], "lower_test_coverage")
+        observe_test("B", "inconclusive", 0, task["task_id"])
+        observe_test("A", "inconclusive", 0)
+        self.assertEqual(self.report()["advisory"][0]["blocked"], "more_retries")
+        observe_test("A", "passed", 1, task["task_id"])
+        blocked, = self.report()["advisory"]
+        self.assertEqual(blocked["blocked"], "candidate_switched_option")
+        self.assertEqual(blocked["candidate_evidence"]["conclusive_tests"], 10)
+        self.assertEqual(blocked["candidate_evidence"]["switched_tasks"], 1)
+        self.assertEqual(blocked["action"], "collect")
+
+    def test_rescued_candidate_cannot_be_promoted_on_verified_cost(self):
+        for _ in range(40):
+            for model in ("B", "A"):
+                row = self.record(model, "high", 1, outcome=None)
+                self.record("A", "high", 1 if model == "B" else 20, task_id=row["task_id"])
+        report = self.report()
+        self.assertEqual(report["comparisons"][0]["blocked"], "candidate_switched_option")
+        self.assertEqual(report["suggestions"], [])
+
     def test_retry_switches_current_option_and_respects_preferences(self):
         for model in ("A", "B", "C"):
             for _ in range(10):

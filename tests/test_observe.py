@@ -144,6 +144,118 @@ class ObserverTests(unittest.TestCase):
         observe.handle("codex", dict(event, turn_id="1", prompt="não funcionou"))
         self.assertEqual(self.rows("codex")[0]["outcome"], "accepted")
 
+    def test_verdict_with_continuation_retry_and_manual_priority(self):
+        for host, negative, positive in (
+                ("claude", "Não funcionou, tenta novamente. Corrige o teste.", "Funcionou, obrigado! Agora testa em Python."),
+                ("codex", "That didn’t work. Please try again.", "It worked, thanks! Now run the Python tests.")):
+            event, path = self.event(host)
+            event.update(model="A", effort="high")
+            def submit(i, text):
+                if host == "codex":
+                    event["turn_id"] = str(i)
+                event["prompt"] = text
+                for _ in range(2):
+                    observe.handle(host, event)
+                for _ in range(2):
+                    observe.handle(host, dict(event, hook_event_name="Stop"))
+            submit(1, "Fix private-issue")
+            submit(2, negative)
+            row, = self.rows(host)
+            self.assertEqual((row["outcome"], row["attempts"]), ("rejected", 2))
+            submit(3, positive)
+            original, next_task = self.rows(host)
+            self.assertEqual((original["outcome"], original["attempts"]), ("accepted", 2))
+            self.assertEqual((next_task["context"], next_task["outcome"]), ("direct-tests-python", "unknown"))
+            adaptive.feedback(self.work, host, next_task["task_id"], "accepted", "review:manual")
+            submit(4, negative)
+            submit(5, "Não funcionou! Agora faz commit.")
+            original, retry, final = self.rows(host)
+            self.assertEqual((retry["attempts"], retry["outcome"], retry["evidence"]), (2, "accepted", "review:manual"))
+            self.assertEqual(final["context"], "direct-version-control")
+            self.assertNotIn(b"private-", (self.work/"local/history.sqlite3").read_bytes())
+
+    def test_ambiguous_feedback_and_foreign_or_expired_verdict(self):
+        event, path = self.event("codex")
+        for i, prompt in enumerate(("Fix it please", "Funcionou?", "ok", "faz commit", "funcionou mas falha",
+                                    "Funcionou, mas falha", "Thanks!", "It worked. Still broken.", "Try again?")):
+            event.update(prompt=prompt, turn_id=str(i))
+            observe.handle("codex", event)
+            observe.handle("codex", dict(event, hook_event_name="Stop"))
+        for fields in (dict(session_id="other"), dict(cwd=str(self.work/"other"))):
+            observe.handle("codex", dict(event, prompt="Funcionou", turn_id="foreign", **fields))
+        with patch.object(observe.time, "time", return_value=observe.time.time()+86401):
+            observe.handle("codex", dict(event, prompt="Funcionou! Agora testa em Python.", turn_id="expired"))
+            observe.handle("codex", dict(event, hook_event_name="Stop", turn_id="expired"))
+        rows = self.rows("codex")
+        self.assertTrue(all(r["outcome"] == "unknown" for r in rows))
+        self.assertEqual(rows[-1]["context"], "direct-tests-python")
+
+    def test_specific_corrections_keep_the_original_task(self):
+        event, path = self.event("codex")
+        for i, prompt in enumerate(("Implement a feature", "ainda falha no Codex",
+                                    "Continua a dar erro quando abro o Claude",
+                                    "Não funcionou, corrige a implementação", "Ainda não funciona, investiga")):
+            event.update(prompt=prompt, turn_id=str(i))
+            observe.handle("codex", event)
+            observe.handle("codex", dict(event, hook_event_name="Stop"))
+        row, = self.rows("codex")
+        self.assertEqual((row["attempts"], row["outcome"]), (5, "rejected"))
+
+    def test_new_task_after_pronoun_and_after_acceptance(self):
+        event, path = self.event("codex")
+        for i, prompt in enumerate(("Run the tests", "Fix this typo in Python", "It worked! Now fix this typo in Python")):
+            event.update(prompt=prompt, turn_id=str(i))
+            observe.handle("codex", event)
+            observe.handle("codex", dict(event, hook_event_name="Stop"))
+        initial, first, second = self.rows("codex")
+        self.assertEqual((initial["outcome"], first["outcome"], second["outcome"]), ("unknown", "accepted", "unknown"))
+        for row in (first, second):
+            self.assertEqual((row["context"], row["difficulty"]), ("direct-implementation-python", "simple"))
+
+    def test_duplicate_claude_correction_without_stable_transcript_offset(self):
+        for session, prompt in (("absent", "That didn't work. Can you fix it?"),
+                                ("growing", "Não funcionou. Podes corrigir isto?")):
+            event, path = self.event("claude", session)
+            event.update(model="A", prompt="Run the tests")
+            if session == "absent":
+                event.pop("transcript_path")
+            observe.handle("claude", event)
+            observe.handle("claude", dict(event, hook_event_name="Stop"))
+            event.update(prompt=prompt)
+            observe.handle("claude", event)
+            path.write_text("{}\n")
+            observe.handle("claude", event)
+            observe.handle("claude", dict(event, hook_event_name="Stop"))
+        rows = self.rows("claude")
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual((row["outcome"], row["attempts"], row["context"]), ("rejected", 2, "direct-tests"))
+
+    def test_codex_changed_command_is_inconclusive(self):
+        event, path = self.event("codex")
+        observe.handle("codex", event)
+        start = dict(id="x", type="CommandExecution", command="pytest a")
+        done = dict(start, command="pytest b", status="completed", exit_code=0, aggregated_output="1 passed")
+        path.write_text("\n".join(json.dumps(dict(type="event_msg", payload=dict(turn_id="id", type=kind, item=item)))
+                                   for kind, item in (("item_started", start), ("item_completed", done))))
+        observe.handle("codex", dict(event, hook_event_name="Stop"))
+        row, = self.rows("codex")
+        self.assertEqual((row["technical_status"], row["signals"]["inconclusive"]), ("inconclusive", 1))
+
+    def test_codex_pending_and_duplicate_node_items(self):
+        event, path = self.event("codex")
+        observe.handle("codex", event)
+        def entry(item, action):
+            return json.dumps(dict(type="event_msg", payload=dict(turn_id="id", type=action, item=item)))
+        node = dict(id="x", type="CommandExecution", command=["node", "--test"])
+        done = dict(node, status="completed", exitCode=0, aggregatedOutput="ℹ tests 1\nℹ pass 1\nℹ fail 0")
+        path.write_text("\n".join([entry(node, "item_started"), entry(done, "item_completed"),
+                                   entry(done, "item_completed"), entry(dict(node, id="y"), "item_started")]))
+        observe.handle("codex", dict(event, hook_event_name="Stop"))
+        row, = self.rows("codex")
+        self.assertEqual((row["technical_status"], row["signals"]["passed"], row["signals"]["tests"]),
+                         ("inconclusive", 1, 2))
+
     def test_claude_pending_test_prevents_pass(self):
         event, path = self.event("claude")
         event.update(model="A", effort="high")
@@ -173,6 +285,8 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual((row["context"], row["difficulty"], row["intent_source"]),
                          ("direct-implementation", "standard", "edits"))
         self.assertEqual((row["interruptions"], row["technical_status"]), (1, "inconclusive"))
+        observe.handle("codex", dict(event, turn_id="verdict", prompt="Funcionou!"))
+        self.assertEqual(self.rows("codex")[0]["outcome"], "unknown")
         report = adaptive.report(self.work, "codex", adaptive.build_parser("codex"))
         self.assertEqual(report["excluded_turns"], [])
         item, = report["consumption"]

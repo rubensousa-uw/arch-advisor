@@ -22,6 +22,22 @@ def first_pass(row):
     return row["outcome"] == "accepted" and row["attempts"] == 1 and row.get("technical_status") != "recovered"
 
 
+def evidence(rows):
+    # A rescue counts toward total work, but cannot prove the original option passed.
+    tests = Counter(r["technical_status"] for r in rows if not r["escalations"]
+                    and r["technical_status"] in ("passed", "recovered", "failed"))
+    n = sum(tests.values())
+    retries = sum(r["attempts"] - 1 for r in rows)
+    return dict(technical_results=dict(Counter(r["technical_status"] for r in rows)),
+                conclusive_tests=n, test_coverage=n/len(rows),
+                test_first_pass_rate=tests["passed"]/n if n else None,
+                test_pass_rate=(tests["passed"]+tests["recovered"])/n if n else None,
+                retries=retries, retries_per_task=retries/len(rows),
+                switched_tasks=sum(bool(r["escalations"]) for r in rows),
+                accepted=sum(r["outcome"] == "accepted" for r in rows),
+                rejected=sum(r["outcome"] == "rejected" for r in rows))
+
+
 def describe(rows, metrics):
     assessed = [r for r in rows if r["outcome"] != "unknown"]
     accepted = [r for r in assessed if r["outcome"] == "accepted"]
@@ -35,7 +51,7 @@ def describe(rows, metrics):
         complete = comparable and all(r.get(key) is not None for r in assessed)
         costs[key] = dict(samples=len(data), coverage=len(data)/len(rows), total=total,
                           per_accepted=sum(r[key] for r in assessed)/len(accepted) if accepted and complete else None)
-    return dict(technical_results=dict(Counter(r["technical_status"] for r in rows)),
+    return dict(**evidence(rows),
                 signals=dict(sum((Counter(r["signals"]) for r in rows), Counter())),
                 intent_sources=dict(Counter(r["intent_source"] for r in rows)),
                 classifiers=dict(Counter(r["classifier"] for r in rows)),
@@ -45,10 +61,10 @@ def describe(rows, metrics):
                          "other") for r in assessed)),
                 first_pass_accepted=first, accepted_after_retry=len(accepted)-first,
                 first_pass_rate=first/len(assessed) if assessed else None,
-                rejected=len(assessed)-len(accepted), unknown=len(rows)-len(assessed),
+                unknown=len(rows)-len(assessed),
                 interruptions=sum(r["interruptions"] for r in rows),
                 technical_failures=sum(r["technical_failures"] for r in rows),
-                retries=sum(r["attempts"]-1 for r in rows), escalations=sum(r["escalations"] for r in rows),
+                escalations=sum(r["escalations"] for r in rows),
                 median_seconds=median(times), p90_seconds=times[ceil(.90*len(times))-1],
                 quota_key=rows[0]["quota_key"] if costs["quota_units"]["total"] is not None else None,
                 resources=costs)
@@ -114,6 +130,10 @@ def compare(left, right, metric, minimum, confidence, count, interval, wilson, t
                        baseline_first_pass=old_first, candidate_first_pass=new_first)
         if new_good/len(b) < old_good/len(a) or new_first < old_first:
             result["blocked"] = "quality_or_first_pass_regression"
+        elif any(r["escalations"] for r in b):
+            result["blocked"] = "candidate_switched_option"
+        elif mean(r["attempts"] for r in b) > mean(r["attempts"] for r in a):
+            result["blocked"] = "more_retries"
         if new_good == len(b) and old_good == len(a):
             bound = alpha**(1/len(b)) - 1
         else:
@@ -174,6 +194,8 @@ def advisory_pair(source, pairs, difficulty, baseline, candidate):
     totals = [[], []]
     savings = []
     deltas = []
+    first_deltas = []
+    retry_deltas = []
     blocked = None
     for _, left, right in pairs:
         for group, items in zip(totals, (left, right)):
@@ -182,26 +204,35 @@ def advisory_pair(source, pairs, difficulty, baseline, candidate):
         savings.append(saving)
         if saving < 0:
             blocked = "slower_project"
-        if any(r["outcome"] == "rejected" for r in right):
+        before, after = evidence(left), evidence(right)
+        retry_deltas.append(after["retries_per_task"]-before["retries_per_task"])
+        if after["rejected"]:
             blocked = "explicit_rejection"
-        tests = [[r for r in items if r["technical_status"] != "inconclusive"] for items in (left, right)]
-        if all(tests):
-            first = [mean(r["technical_status"] == "passed" for r in items) for items in tests]
-            final = [mean(r["technical_status"] != "failed" for r in items) for items in tests]
-            deltas.append(final[1]-final[0])
-            if final[1] < final[0] or first[1] < first[0]:
-                blocked = "technical_regression"
+        elif after["switched_tasks"]:
+            blocked = "candidate_switched_option"
+        elif retry_deltas[-1] > 0:
+            blocked = "more_retries"
+        if before["conclusive_tests"] and after["conclusive_tests"]:
+            first_deltas.append(after["test_first_pass_rate"]-before["test_first_pass_rate"])
+            deltas.append(after["test_pass_rate"]-before["test_pass_rate"])
+            if deltas[-1] < 0 or first_deltas[-1] < 0:
+                blocked = blocked or "technical_regression"
+            if after["test_coverage"] < before["test_coverage"]:
+                blocked = blocked or "lower_test_coverage"
     raw = mean(r["duration_seconds"] for r in totals[0]) - mean(r["duration_seconds"] for r in totals[1])
     adjusted = mean(savings)
     if raw * adjusted < 0:
         blocked = "direction_reversal"
-    samples = [sum(r["technical_status"] != "inconclusive" for r in items) for items in totals]
-    if len(deltas) != len(pairs) or min(samples) < 10:
+    before, after = map(evidence, totals)
+    if len(deltas) != len(pairs) or min(before["conclusive_tests"], after["conclusive_tests"]) < 10:
         blocked = blocked or "insufficient_test_evidence"
-    evaluate = not blocked and (adjusted > 0 or mean(deltas) > 0)
+    evaluate = not blocked and (adjusted > 0 or mean(deltas) > 0 or mean(first_deltas) > 0 or mean(retry_deltas) < 0)
     return {"source": source, "projects": len(pairs), "difficulty": difficulty, "axis": axis(baseline, candidate),
             "from": baseline, "to": candidate, "baseline_tasks": len(totals[0]), "candidate_tasks": len(totals[1]),
-            "technical_results": [dict(Counter(r["technical_status"] for r in items)) for items in totals],
+            "technical_results": [before["technical_results"], after["technical_results"]],
+            "baseline_evidence": before, "candidate_evidence": after,
+            "test_first_pass_rate_delta": mean(first_deltas) if first_deltas else None,
+            "retries_per_task_delta": mean(retry_deltas),
             "matched_test_projects": len(deltas), "test_pass_rate_delta": mean(deltas) if deltas else None,
             "adjusted_saving_seconds": adjusted, "blocked": blocked,
             "action": "evaluate_only" if evaluate else "collect"}

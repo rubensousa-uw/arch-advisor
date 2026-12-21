@@ -10,7 +10,7 @@ import uuid
 import adaptive as a
 import catalog
 import monitor
-from classification import RESULTS, classify, correction, difficulty, refine
+from classification import classify, difficulty, followup, refine
 from evidence import inspect_turn
 
 
@@ -82,42 +82,45 @@ def measure(host, event, kind):
             monitor.log(db, scope, host, name, now, metadata)
         if kind == "UserPromptSubmit":
             if turn and ((row and row["run"] == turn) or db.execute(
-                    "SELECT 1 FROM runs WHERE id=?", (turn,)).fetchone()):
+                    "SELECT 1 FROM runs WHERE id=? UNION ALL SELECT 1 FROM feedback_turns WHERE run=?",
+                    (turn, turn)).fetchone()):
                 return
-            raw = event.get("prompt") or ""
-            prompt = raw[:2048].strip().casefold()
-            outcome = RESULTS.get(prompt.rstrip("!. ")) if len(raw) < 512 else None
-            previous = row and row["finished"] and 0 <= now - row["finished"] <= 86400
-            if outcome:
-                if turn and not db.execute("INSERT OR IGNORE INTO feedback_turns VALUES (?)", (turn,)).rowcount:
-                    return
-                if not previous:
-                    return
-                task = row["task"]
+            verdict, prompt, retry = followup(event.get("prompt") or "")
+            previous = row and row["finished"] is not None and 0 <= now - row["finished"] <= 86400
+            offset = path.stat().st_size if path else None
+            if verdict:
+                if turn:
+                    db.execute("INSERT INTO feedback_turns VALUES (?)", (turn,))
                 # Keep the completed task available for an explicit correction.
-                # A new direct reply can revise a prior direct verdict, never a manual check.
-                if not db.execute("""INSERT INTO outcomes VALUES (?,?,?,?,?)
+                # A direct verdict can revise a prior direct verdict, never a manual check.
+                if previous and db.execute("""INSERT INTO outcomes VALUES (?,?,?,?,?)
                                   ON CONFLICT(scope, task_id) DO UPDATE SET
                                   outcome=excluded.outcome,updated=excluded.updated
                                   WHERE outcomes.evidence='user:direct' AND outcomes.outcome!=excluded.outcome""",
-                                  (scope, task, outcome, "user:direct", now)).rowcount:
-                    return
-                log("feedback", row)
-            else:
+                                  (scope, row["task"], verdict, "user:direct", now)).rowcount:
+                    outcome = verdict
+                    task = row["task"]
+                    log("feedback", row)
+            if prompt or not verdict:
+                if not turn and row and row["finished"] is None and 0 <= now - row["started"] <= 86400:
+                    # Claude may redeliver a correction after the transcript advances.
+                    if (retry and row["task"] != row["run"]) or (offset is not None and row["offset"] == offset):
+                        return
                 run = turn or uuid.uuid4().hex
-                if previous and correction(prompt):
-                    task, role, context, level = (row[k] for k in ("task", "role", "context", "difficulty"))
+                if previous and retry:
+                    next_task, role, context, level = (row[k] for k in ("task", "role", "context", "difficulty"))
                     log("correction", row)
                 else:
-                    task = run
+                    next_task = run
                     role, context = classify(prompt)
                     level = difficulty(prompt, role)
-                if row and not row["finished"]:
+                if row and row["finished"] is None:
                     log("superseded", row)
-                db.execute("DELETE FROM active_turns WHERE started < ?", (now - 86400,))
+                db.execute("DELETE FROM active_turns WHERE COALESCE(finished, started) < ?", (now - 86400,))
                 db.execute("INSERT OR REPLACE INTO active_turns VALUES (?,?,?,?,?,?,?,?,NULL)",
-                           (session, run, task, now, path.stat().st_size if path else None, role, context, level))
-                log("submitted", dict(role=role, context=context, difficulty=level, task=task))
+                           (session, run, next_task, now, offset, role, context, level))
+                log("submitted", dict(role=role, context=context, difficulty=level, task=next_task))
+            if not outcome:
                 return
         elif kind in ("Stop", "StopFailure", "Interrupt"):
             if not row or row["finished"] or (turn and row["run"] != turn):
@@ -154,6 +157,7 @@ def measure(host, event, kind):
             row = db.execute("SELECT * FROM active_turns WHERE session=?", (session,)).fetchone()
             log("recorded", row)
             if kind != "Stop":
+                db.execute("DELETE FROM active_turns WHERE session=?", (session,))
                 return
         else:
             return

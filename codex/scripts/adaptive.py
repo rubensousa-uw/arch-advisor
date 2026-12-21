@@ -311,8 +311,11 @@ def tasks(db, scope, days, role=None, context=None):
         status = rows[-1].get("technical_status", "inconclusive")
         if status == "passed" and len(rows) > 1:
             status = "recovered"
-        task.update(technical_status=status, intent_source=first.get("intent_source", "legacy"),
-                    signals={k: sum(r.get("signals", {}).get(k, 0) for r in rows) for k in SIGNALS})
+        signals = {k: sum(r.get("signals", {}).get(k, 0) for r in rows) for k in SIGNALS}
+        if (status == "inconclusive" and task["exit_code"] == 0 and not signals["tests"]
+                and all("signals" in r for r in rows)):
+            status = "not_tested"
+        task.update(technical_status=status, intent_source=first.get("intent_source", "legacy"), signals=signals)
         for metric in (*METRICS, *BREAKDOWN):
             task[metric] = sum(r[metric] for r in rows) if all(r.get(metric) is not None for r in rows) else None
         keys = {r["quota_key"] for r in rows}

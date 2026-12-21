@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.6.0
+# Arch Advisor for Codex — 1.7.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -56,12 +56,14 @@ trust the Arch Advisor hooks in Codex (`/hooks` or Settings → Hooks). With hoo
 enabled, regular conversations and plugin workers contribute separate local
 measurements. Run `python3 /path/to/plugin/scripts/adaptive.py report` in the
 project for timing, token coverage and verified recommendations by category.
-A short follow-up such as `funcionou` or `não funcionou` assesses the previous
-direct turn. The report separates initial test passes, recoveries, failures
-and inconclusive runs from verified acceptance. It shows actual usage by model
-and effort, including cache reads, retries and known costs of failed attempts.
-Matched comparisons across local projects are advisory only. Review technical
-evidence and the sample size before trying another setting. Set
+Within 24 hours in the same project and session, `It worked! Now run the tests`
+assesses the previous task and starts a new one. `Não funcionou, tenta novamente`
+records a rejection and links the retry. Explicit manual checks take priority.
+The report separates acceptance from test results, including recoveries,
+inconclusive runs and tasks with no observed tests. Compare coverage and retries
+for each model and effort before trying an alternative. Usage includes cache
+reads and known costs of failed attempts. Technical results, elapsed time and
+matched comparisons across local projects can only suggest a trial. Set
 `ARCH_ADVISOR_TELEMETRY=0` before launch to disable collection.
 
 No models change by default. Review each suggestion, then accept or reject it;
@@ -103,11 +105,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.6.0 and the
+Use the `installedPath` returned at installation. For version 1.7.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.6.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.7.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

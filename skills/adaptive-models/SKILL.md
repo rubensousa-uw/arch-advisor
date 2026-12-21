@@ -26,9 +26,11 @@ library and local SQLite; no inference or AA key is needed. Read
    Start with the offline `report` for all categories. Use `consumption` for this
    project and `host_consumption` across projects with a known host. Attribute
    retries to the actual model and effort. `new_tokens` excludes cache reads.
-   Explain `technical_results` and recoveries separately from explicit acceptance.
-   Treat cross-project `advisory` entries and timing-only signals as
-   candidates to evaluate. Run `history` and `suggest --role ROLE --context CLASS --providers ...` with
+   Compare `baseline_evidence` and `candidate_evidence` in `advisory`. Report
+   conclusive test counts, coverage, first-pass and final rates, retries and
+   switched tasks. Distinguish `not_tested` from `inconclusive` and explain
+   `blocked` before proposing a trial. Only `evaluate_only` warrants a trial.
+   Technical results and timing alone never justify a change. Run `history` and `suggest --role ROLE --context CLASS --providers ...` with
    `--cd PROJECT` before the subcommand. Available roles are session, routine,
    complex, second-opinion and verification. Keep the same task class; do not pool
    unrelated work to manufacture sufficient samples. Use the user's actual
@@ -47,7 +49,10 @@ library and local SQLite; no inference or AA key is needed. Read
    routes are recorded as accepted-manual without changing execution settings.
    `undo ID` restores an applied change only if the file has not since changed.
 5. Record outcomes with `feedback TASK_ID accepted|rejected|unknown --evidence REF`
-   only after actual acceptance checks or an explicit user result. CLI success and
+   only after actual acceptance checks or an explicit user result. Hooks can
+   already capture an opening verdict followed by a new action or a retry in
+   the same session within 24 hours. Check history first. A manual assessment
+   takes precedence. Thanking the agent, moving on, CLI success and
    a producer's claim are insufficient. Never send prompts, responses or code to
    `record`; imports accept numeric metadata and short identifiers only.
 
