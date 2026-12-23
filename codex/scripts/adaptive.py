@@ -1151,6 +1151,7 @@ def build_parser(default_host):
     sub.add_parser("catalog", help="Show cached models, efforts and benchmark status")
     models = sub.add_parser("models", help="Show the automatic model choice and any newer suggestion")
     models.add_argument("--update", action="store_true", help="Choose again from current data, for every project")
+    models.add_argument("--table", action="store_true", help="Show the choice per kind of work as a table")
     models.add_argument("--undo", action="store_true", help="Restore the choice before the last update")
     sub.add_parser("refresh", help="Refresh client and AA data without inference").add_argument("--available", type=Path)
     if default_host == "claude":
@@ -1206,6 +1207,9 @@ def main(argv=None, default_host="codex"):
                 value = autoselect.undo() if args.undo else autoselect.update() if args.update else autoselect.load()
             except ValueError as error:
                 raise AdaptiveError(str(error)) from None
+            if args.table:
+                print(autoselect.table())
+                return 0
             value = dict(value, suggested=autoselect.changes(catalog.read()))
         elif args.action == "refresh":
             value = catalog.refresh(available=json.loads(args.available.read_text()) if args.available else None)

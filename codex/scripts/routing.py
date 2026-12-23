@@ -21,7 +21,36 @@ DOCUMENT = re.compile(r"\b(?:escreve[r]?|cria[r]?|redige|redigir|prepara[r]?|faz
 # In a repository these words mean code, even next to "strategy" or "article".
 CODE = re.compile(r"\b(?:code|codigo|class|classe|interface|pattern|padrao|function|funcao|method|metodo|module|modulo|"
                   r"component|componente|endpoint|schema|script|hook|page|pagina|form|formulario|button|botao|route|rota)\b")
+# Outside a repository, only an explicit piece of work gets a hint. Plain questions stay silent.
+WORK = re.compile(r"\b(?:escreve[r]?|cria[r]?|redige|redigir|prepara[r]?|faz|rever|reve|revisa[r]?|analisa[r]?|calcula[r]?|"
+                  r"pesquisa[r]?|compara[r]?|resume|resumir|planeia|planear|write|draft|prepare|create|review|analy[sz]e|"
+                  r"calculate|research|compare|summari[sz]e|plan)\b")
+QUESTION = re.compile(r"(?:why|how|where|what|which|when|porque|por que|como|onde|qual|quais|quanto|quantos|o que|quando)\b")
+ANALYSIS = re.compile(r"\b(?:analisa[r]?|pesquisa[r]?|compara[r]?|resume|resumir|analy[sz]e|research|compare|summari[sz]e)\b")
+# Verbs that rarely mean code, for folders that keep documents under version control.
+DESK = re.compile(ANALYSIS.pattern + r"|\b(?:prepara[r]?|redige|redigir|prepare|draft)\b")
+BUILD = re.compile(r"\b(?:app|site|website|api|dashboard|bug|git|deploy|plugin|teste?s?|parser|pr|diff|branch|commit|service|"
+                   r"servico|query|table|tabela|column|coluna|import|export|logic|logica|refactor)\b")
+# First match wins, so the narrower subjects come first.
+SUBJECTS = (
+    ("legal", r"contratos?|contracts?|juridic[oa]s?|legal|clausulas?|clauses?|nda|rgpd|gdpr|termos e condicoes|"
+              r"terms of service|litigios?|legislacao"),
+    ("finance", r"orcamentos?|budgets?|faturas?|facturas?|invoices?|contabilidade|accounting|iva|irs|irc|vat|tax(?:es)?|"
+                r"impostos?|cash ?flow|tesouraria|balancetes?|financas|financeir[oa]s?|financial|finance|valuation|cap table"),
+    ("healthcare", r"medic[oa]s?|medical|medicamentos?|medicina|medicine|clinic[oa]s?|clinical|saude|health(?:care)?|"
+                   r"sintomas?|symptoms?|pacientes?|patients?"),
+    ("engineering", r"engenharia (?:civil|mecanica|estrutural|eletrica|electrica|electrotecnica)|"
+                    r"(?:civil|mechanical|structural|electrical) engineering|termodinamica|thermodynamics|hidraulic[oa]s?"),
+    ("economics", r"macroeconomi[ac]s?|economics|inflacao|inflation|pib|gdp|politica monetaria|monetary policy|"
+                  r"elasticidade|analise economica|economic analysis"),
+    ("documents", r"propostas?|proposals?|estrategias?|strateg(?:y|ies)|memos?|artigos?|articles?|newsletters?|comunicados?|"
+                  r"business case|pitch|documentos?|relatorios?|reports?|apresentac(?:ao|oes)|presentations?|emails?"),
+)
 PASTED = re.compile(r"<pasted_content\b.*?(?:</pasted_content[^>]*>|$)", re.S)
+
+
+def subject(text, default):
+    return next((name for name, words in SUBJECTS if re.search(rf"\b(?:{words})\b", text)), default)
 
 
 def kind(prompt, repository):
@@ -29,11 +58,19 @@ def kind(prompt, repository):
     text = normalized(prompt)
     role, context = classify(prompt)
     name = context.removeprefix("direct-")
-    if name.startswith(("version-control", "analysis")):
+    if name.startswith("version-control") or name.startswith("analysis") and QUESTION.match(text):
         return None
-    if DOCUMENT.search(text) and not (repository and CODE.search(text)):
-        return "documents"
-    if not repository or name.startswith("general"):
+    if not repository:
+        if CODE.search(text) or BUILD.search(text) or not WORK.search(text):
+            return None
+        return subject(text, "analysis" if ANALYSIS.search(text) else None)
+    if DOCUMENT.search(text) and not CODE.search(text):
+        return subject(text, "documents")
+    if DESK.search(text) and not CODE.search(text) and not BUILD.search(text):
+        found = subject(text, None)
+        if found and found != "documents":
+            return found
+    if name.startswith(("general", "analysis")):
         return None
     if name.startswith("review"):
         return "review"
@@ -101,12 +138,12 @@ def hint(host, event):
         task = kind(action, repository) if action else None
         if not task:
             return None
-        if task == "documents":
-            chosen = autoselect.option("documents") if host == "claude" else None
-            if not chosen:
+        if task in autoselect.KINDS:
+            enough = autoselect.advise(task, host)
+            if not enough:
                 return None
-            advice = (f"document → {chosen['model']} at effort {chosen['effort'] or 'default'} is enough. If this is a new "
-                      "subject, tell the user once that a new session with it costs less. Never change model or effort in this session.")
+            advice = (f"{task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
+                      "once that a new session costs less. Never change model or effort in this session.")
         elif task == "tests":
             advice = "tests → if a lane wrote the code, resume that lane with its CODEX_THREAD_ID; otherwise run them here."
         elif task == "review":

@@ -13,15 +13,25 @@ import catalog
 
 AUTO = "auto"
 RETRY = 600
-# role: (provider that runs it, benchmark field). Quality floors: recommend.MIN_PERCENTILES.
-POLICY = {
-    "routine": ("codex", "intelligence"),
-    "complex": ("codex", "intelligence"),
-    "second-opinion": ("codex", "intelligence"),
-    "second-opinion-claude": ("claude", "intelligence"),
-    "escalation": ("claude", "intelligence"),
-    "documents": ("claude", "strategy"),
+VERSION = 2
+# Work with code has a lane. role: (provider that runs it, benchmark field, floor name).
+LANES = {
+    "routine": ("codex", "intelligence", "routine"),
+    "complex": ("codex", "intelligence", "complex"),
+    "second-opinion": ("codex", "intelligence", "second-opinion"),
+    "second-opinion-claude": ("claude", "intelligence", "second-opinion"),
+    "escalation": ("claude", "intelligence", "escalation"),
 }
+# Other work runs in a session, so each client needs its own choice. kind: (benchmark field, floor name).
+KINDS = {
+    "planning": ("intelligence", "session"),
+    "analysis": ("intelligence", "analysis"),
+    **{kind: (kind, kind) for kind in ("documents", "finance", "legal", "healthcare", "engineering", "economics")},
+}
+SUFFIX = {"claude": "", "codex": "-codex"}
+POLICY = {**LANES, **{kind + suffix: (provider, *rule) for kind, rule in KINDS.items() for provider, suffix in SUFFIX.items()}}
+# Kept apart in the file: 6.12.0 and 1.9.0 share it and reject roles they do not know.
+SHARED = (*LANES, "documents")
 
 
 def path():
@@ -31,14 +41,27 @@ def path():
 def load():
     try:
         value = json.loads(path().read_text())
+        for part in filter(None, (value, value.get("previous"))):
+            part["roles"] = {**part["roles"], **part.pop("tasks", {})}
         roles = value["roles"]
         if (value["version"] == 1 and roles and isinstance(value["known"], list) and all(
                 role in POLICY and row["provider"] == POLICY[role][0] and catalog.valid_id(row["model"])
                 and row["effort"] in (None, *catalog.EFFORTS) for role, row in roles.items())):
             return value
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return {}
+
+
+def store(value):
+    def split(part):
+        roles = part["roles"]
+        return dict(part, roles={role: row for role, row in roles.items() if role in SHARED},
+                    tasks={role: row for role, row in roles.items() if role not in SHARED})
+    previous = value.get("previous")
+    catalog.atomic_write(path(), json.dumps(dict(split(value), previous=split(previous) if previous else None),
+                                            allow_nan=False, indent=1).encode())
+    return value
 
 
 def option(role):
@@ -67,17 +90,29 @@ def newest(model, models):
 
 
 def choose(cache):
-    """Cheapest measured option at or above each role's floor, never at a maximum effort."""
+    """Cheapest measured option at or above each role's floor, never at a maximum effort.
+
+    Each kind of work uses its own index. Code roles also need a coding score above their floor, when one is known.
+    """
+    benchmark = cache.get("benchmark", {})
+    coding = benchmark.get("coding") or dict(scores={}, floors={})
     rows = [row for row in catalog.eligible(cache) if row["option"]["effort"] not in catalog.HEAVY]
-    result = {}
-    for role, (provider, field) in POLICY.items():
-        floor = cache.get("benchmark", {}).get("thresholds", {}).get(role.removesuffix("-claude"), {}).get("min_intelligence")
+    result, general = {}, {}
+    for role, (provider, field, name) in POLICY.items():
+        floor = benchmark.get("thresholds", {}).get(name, {}).get("min_intelligence")
+        # An index that skipped this client's general choice would only offer older or dearer models.
+        if field != "intelligence" and provider in general and (floor is None or general[provider].get(field) is None):
+            result[role] = result["analysis" + SUFFIX[provider]]
+            continue
         if floor is None:
             continue
         options = [row for row in rows if row["option"]["provider"] == provider
                    and row.get(field) is not None and row[field] >= floor]
         if role == "escalation":
             options = [row for row in options if newest(row["option"]["model"], cache["accounts"][provider]["models"])]
+        proven = [row for row in options if name in coding["floors"] and coding["scores"].get(
+            f'{provider}/{row["option"]["model"]}', -1) >= coding["floors"][name]]
+        options = proven or options
         if role == "second-opinion":
             # A reviewer should not be the model that wrote the code, when there is a choice.
             writers = {result[name]["model"] for name in ("routine", "complex") if name in result}
@@ -85,7 +120,12 @@ def choose(cache):
         if options:
             best = min(options, key=lambda row: (row["cost_per_task_usd"], -row[field], row["option"]["model"],
                                                  row["option"]["effort"] or ""))
-            result[role] = dict(best["option"], score=best[field], floor=floor, cost_per_task_usd=best["cost_per_task_usd"])
+            result[role] = dict(best["option"], score=best[field], floor=floor, cost_per_task_usd=best["cost_per_task_usd"],
+                                index="general" if field == "intelligence" else field)
+            if proven:
+                result[role]["coding"] = coding["scores"][f'{provider}/{best["option"]["model"]}']
+            if name == "analysis":
+                general[provider] = best
     return result
 
 
@@ -116,18 +156,27 @@ def save(cache, source):
     old = current.get("roles", {})
     # A client that did not answer today must not lose its roles.
     roles = {**{role: row for role, row in old.items() if not gone(row, cache)}, **chosen}
-    value = dict(version=1, source=source, chosen_at=time.time(), index_version=cache["benchmark"]["version"], roles=roles,
+    value = dict(version=1, policy=VERSION, source=source, chosen_at=time.time(), index_version=cache["benchmark"]["version"], roles=roles,
                  known=sorted({*known(cache), *current.get("known", [])}),
                  previous={key: current[key] for key in ("roles", "known", "index_version")} if current else None)
     if current and roles.keys() == old.keys() and all(same(old[role], roles[role]) for role in roles):
         # Nothing changed: keep the undo point and the original date.
         value.update({key: current.get(key) for key in ("source", "chosen_at", "previous")})
-    catalog.atomic_write(path(), json.dumps(value, allow_nan=False, indent=1).encode())
-    return value
+    return store(value)
 
 
 def first_run(cache):
-    return load() or ({} if catalog.outdated(cache) else save(cache, "first-run"))
+    current = load()
+    if current.get("policy") == VERSION or catalog.outdated(cache):
+        return current
+    if not current:
+        return save(cache, "first-run")
+    # Chosen before roles had kinds of work: add what is missing and keep every existing choice.
+    chosen = choose(cache)
+    if not chosen:
+        return current
+    kept = {role: row for role, row in current["roles"].items() if not same(row, chosen.get(role))}
+    return store(dict(current, policy=VERSION, roles={**chosen, **kept}))
 
 
 def ensure():
@@ -205,16 +254,22 @@ def notice(cache):
         return None
     updates = changes(cache)
     if updates:
-        parts = [f'{row["role"]} {label(row["from"])} → ' + (
-            f'{label(row["to"])} (AA {row["to"]["score"]:g}, ${row["to"]["cost_per_task_usd"]:.2f}/task)' if row["to"]
-            else "no longer available, no measured replacement") for row in updates]
+        # One line per change, however many kinds of work share it.
+        groups = {}
+        for row in updates:
+            groups.setdefault((label(row["from"]), label(row["to"])), []).append(row)
+        parts = [f'{", ".join(row["role"] for row in rows)} {label(rows[0]["from"])} → ' + (
+            f'{label(rows[0]["to"])} (AA {rows[0]["to"]["score"]:g}, ${rows[0]["to"]["cost_per_task_usd"]:.2f}/task)'
+            if rows[0]["to"] else "no longer available, no measured replacement") for rows in groups.values()]
+        if len(parts) > 4:
+            parts[4:] = [f"{len(parts) - 4} more in `adaptive models`"]
         return (["update", [[row["role"], label(row["to"])] for row in updates]],
                 "Arch Advisor · model changes available · " + " · ".join(parts) + " · apply with `adaptive models --update`")
     if current["source"] == "first-run":
         return (["first-run", current["chosen_at"]],
                 "Arch Advisor · models chosen from your account and Artificial Analysis · "
-                + " · ".join(f"{role} {label(row)}" for role, row in current["roles"].items())
-                + " · saved settings still win · see `adaptive models`")
+                + " · ".join(f"{role} {label(row)}" for role, row in current["roles"].items() if role in LANES)
+                + " · saved settings still win · other kinds of work: `adaptive models --table`")
     return None
 
 
@@ -234,6 +289,40 @@ def undo():
     if not previous:
         raise ValueError("No previous model choice to restore")
     # Keep today's known models, so the same suggestion does not return tomorrow.
-    value = dict(current, source="restored", chosen_at=time.time(), roles=previous["roles"], previous=None)
-    catalog.atomic_write(path(), json.dumps(value, allow_nan=False, indent=1).encode())
-    return value
+    value = dict(current, source="restored", chosen_at=time.time(), previous=None,
+                 roles={**{role: row for role, row in current["roles"].items() if role not in SHARED}, **previous["roles"]})
+    return store(value)
+
+
+def advise(kind, host):
+    """Say which model is enough for this kind of work, and when the other client is much cheaper."""
+    roles = load().get("roles", {})
+    other = "codex" if host == "claude" else "claude"
+    own, elsewhere = roles.get(kind + SUFFIX[host]), roles.get(kind + SUFFIX[other])
+    def text(row):
+        return f'{row["model"]} at effort {row["effort"] or "default"}'
+    client = {"claude": "Claude Code", "codex": "Codex"}[other]
+    if not own:
+        return f"{client} with {text(elsewhere)} is enough" if elsewhere else None
+    cheaper = elsewhere and elsewhere["cost_per_task_usd"] * 2 < own["cost_per_task_usd"]
+    return f"{text(own)} is enough" + (f"; {client} with {text(elsewhere)} costs less than half" if cheaper else "")
+
+
+def table():
+    """The automatic choice per kind of work, for people."""
+    roles = load().get("roles", {})
+    def cell(role):
+        row = roles.get(role)
+        return f'{label(row)} ${row["cost_per_task_usd"]:.2f}' if row else "—"
+    def basis(role):
+        row = roles.get(role, {})
+        return ("coding + general" if "coding" in row else row.get("index", "general")) + " index"
+    lines = [("Kind of work", "In Claude Code", "In Codex", "Judged by")]
+    for name, role in (("Code: settled change", "routine"), ("Code: hard debugging, refactor", "complex")):
+        lines.append((name, cell(role), cell(role), basis(role)))
+    lines.append(("Code: failed twice, security", cell("escalation"), cell("complex"), basis("escalation")))
+    lines.append(("Final review", cell("second-opinion"), cell("second-opinion-claude"), basis("second-opinion")))
+    for kind in KINDS:
+        lines.append((kind.capitalize(), cell(kind), cell(kind + "-codex"), basis(kind)))
+    widths = [max(len(line[column]) for line in lines) for column in range(4)]
+    return "\n".join("  ".join(value.ljust(width) for value, width in zip(line, widths)).rstrip() for line in lines)

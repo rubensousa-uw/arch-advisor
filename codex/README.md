@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.9.0
+# Arch Advisor for Codex — 1.10.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -31,19 +31,32 @@ No model IDs are fixed in the package. Lanes ship as `auto`:
    was not measured before wins a role, or a chosen model or effort leaves your account, you
    get one notice. Nothing changes until you run `adaptive.py models --update`.
 
-| Role | Runs on | Cheapest option at or above | Benchmark |
+| Kind of work | Runs on | Cheapest option at or above | Judged by |
 |---|---|---|---|
-| Routine | Codex | P70 | AA Intelligence Index |
-| Complex | Codex | P75 | AA Intelligence Index |
-| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the automatic implementers' models when another qualifies | AA Intelligence Index |
+| Code: settled change (routine) | Codex | P70 | AA Intelligence Index, coding check |
+| Code: hard debugging, refactor (complex) | Codex | P75 | AA Intelligence Index, coding check |
+| Final review (second opinion) | Codex or Claude | P80; the Codex reviewer avoids the automatic implementers' models when another qualifies | AA Intelligence Index, coding check |
+| Planning | Your session | P90 | AA Intelligence Index |
+| Analysis and research | Your session | P75 | AA Intelligence Index |
+| Documents and strategy | Your session | P75 | AA Strategy and Ops Index |
+| Finance, legal, healthcare, engineering, economics | Your session | P75 | The AA index for that subject |
+
+Work in your session has one choice for Claude Code and one for Codex.
+
+- **Coding check.** A model that writes or reviews code must also score above the same
+  percentile on Terminal-Bench 4.1. Most models are tested there only at maximum effort, so
+  effort and cost still come from AA. If no model passes, or the results are unavailable,
+  the AA index alone decides.
+- **Missing scores.** When a subject's index did not test the model chosen for analysis,
+  that model is used, instead of an older or dearer one that happens to have a score.
+- Costs are AA's cost per Intelligence Index task, a stand-in for the other kinds of work.
 
 Efforts `max` and above are never chosen or suggested. Every measured effort competes, so
-a better model at a low effort can beat a cheaper model at a high one. The free AA API has
-no coding score, so these rules use general quality as a stand-in; check the coding row of
-`recommend` when that matters.
+a better model at a low effort can beat a cheaper model at a high one.
 
 ```sh
 python3 /path/to/plugin/scripts/adaptive.py models            # current choice and any suggestion
+python3 /path/to/plugin/scripts/adaptive.py models --table    # the choice per kind of work
 python3 /path/to/plugin/scripts/adaptive.py models --update   # choose again from current data
 python3 /path/to/plugin/scripts/adaptive.py models --undo     # restore the previous choice
 ```
@@ -52,16 +65,18 @@ Saved user and project settings always win over the automatic choice. Without an
 automatic lanes use your Codex default model and say so. Run `recommend` in a terminal to
 add a key.
 
-The stored choice also has escalation and document roles, which only the Claude Code
-package uses.
+The stored choice also has an escalation role, which only the Claude Code package uses.
 
 ## Routing by task
 
 On each prompt, a local hook classifies the task by keywords and may add one line for the
 session, such as `code change → advisor.py run routine (model, effort)`. It costs no model
 call and stores nothing. The line comes after your prompt, so cached context stays valid.
-Questions, planning, commits and small edits get no line and stay in the session. It is
-advice: your instructions win. Set `ARCH_ADVISOR_ROUTING=0` to turn it off.
+Questions, planning, commits and small edits get no line and stay in the session. For a
+document or a subject such as finance or legal, the line names the model that is enough in a
+new session, and the other client when it costs less than half. Inside a repository, that
+needs a clear subject and no word that suggests code. It is advice: your
+instructions win. Set `ARCH_ADVISOR_ROUTING=0` to turn it off.
 
 A correction resumes the lane's Codex thread instead of starting again. The runner prints
 `CODEX_THREAD_ID`; pass it back with `--resume`. The thread keeps its own model and effort,
@@ -71,9 +86,10 @@ because changing either discards its cache. Do not change your session's `/model
 ## Daily model updates
 
 Normal activity starts a background check at most once per 24 hours across
-both clients. It reads CLI model lists without inference and fetches Artificial
-Analysis (AA) benchmarks when a key is available. The next hook can show a
-proposal ID. No prompt, project history or code goes to AA. Use
+both clients. It reads CLI model lists without inference and, when a key is available,
+fetches Artificial Analysis (AA) benchmarks and the public Terminal-Bench page. Only AA
+receives the key. The next hook can show a
+proposal ID. No prompt, project history or code is sent. Use
 `ARCH_ADVISOR_REFRESH=0` to disable background checks and benchmark notices.
 `ARCH_ADVISOR_TELEMETRY=0` disables automatic collection; model checks and
 model-choice notices continue.
@@ -155,11 +171,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.9.0 and the
+Use the `installedPath` returned at installation. For version 1.10.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.9.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.10.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

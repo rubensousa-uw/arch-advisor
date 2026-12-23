@@ -25,8 +25,8 @@ import threads
 THREAD = "01a2a478-6a6f-7770-9f9d-e6d4105eeadf"
 
 
-def row(provider, model, effort, score, cost, strategy=None):
-    return dict(option=dict(provider=provider, model=model, effort=effort), intelligence=score, strategy=strategy, cost_per_task_usd=cost)
+def row(provider, model, effort, score, cost, documents=None, **indexes):
+    return dict(option=dict(provider=provider, model=model, effort=effort), intelligence=score, documents=documents, cost_per_task_usd=cost, **indexes)
 
 
 class Base(unittest.TestCase):
@@ -57,13 +57,13 @@ class Base(unittest.TestCase):
             accounts.setdefault(choice["provider"], dict(models={}))["models"].setdefault(choice["model"], []).append(choice["effort"])
         floors = dict(routine=48, complex=51, documents=59, escalation=58, session=58, verification=51, **{"second-opinion": 54})
         value = dict(attempt=time.time(), accounts=accounts, available=None, status=dict(aa="ok", codex="ok", claude="ok"),
-                     benchmark=dict(rows=rows, updated=time.time(), version=5, source="AA",
+                     benchmark=dict(schema=catalog.SCHEMA, rows=rows, updated=time.time(), version=5, source="AA",
                                     thresholds={role: dict(min_percentile=catalog.FLOORS.get(role, 75), min_intelligence=floor) for role, floor in floors.items()}))
         catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(value).encode())
         return value
 
-    def chosen(self):
-        return {role: autoselect.label(item) for role, item in autoselect.load()["roles"].items()}
+    def chosen(self, roles=autoselect.SHARED):
+        return {role: autoselect.label(item) for role, item in autoselect.load()["roles"].items() if role in roles}
 
 
 class SelectionTests(Base):
@@ -237,8 +237,8 @@ class ReviewRegressionTests(Base):
         cache = self.cache()
         del cache["accounts"]["claude"]["models"]["claude-opus-9"]
         lost = {item["role"]: item["to"] for item in autoselect.changes(cache)}
-        self.assertEqual(lost, {"escalation": None, "second-opinion-claude": None})
-        self.assertIn("escalation claude-opus-9/low → no longer available", autoselect.notice(cache)[1])
+        self.assertEqual(lost, {"escalation": None, "second-opinion-claude": None, "planning": None})
+        self.assertIn("second-opinion-claude, escalation, planning claude-opus-9/low → no longer available", autoselect.notice(cache)[1])
         self.store(cache)
         autoselect.update()
         self.assertNotIn("escalation", self.chosen())
@@ -305,6 +305,107 @@ class ReviewRegressionTests(Base):
                 self.assertIsNone(nested.search(line), f"{path.name}:{number}")
 
 
+class KindTests(Base):
+    """Each kind of work is judged on its own benchmark."""
+    def kinds(self, *extra, **floors):
+        cache = self.cache(*extra)
+        for kind, floor in dict(analysis=51, **floors).items():
+            cache["benchmark"]["thresholds"][kind] = dict(min_percentile=75, min_intelligence=floor)
+        catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(cache).encode())
+        return cache
+
+    def test_each_kind_uses_its_own_index_in_each_client(self):
+        cache = self.kinds(row("claude", "claude-sonnet-9", "high", 53, 1.3, 64, finance=62, legal=55),
+                           row("codex", "big", "high", 57, 2.4, 63, finance=61, legal=59), finance=60, legal=58)
+        for item in cache["benchmark"]["rows"]:
+            if item["option"] == dict(provider="codex", model="mid", effort="high"):
+                item.update(finance=50, legal=50, documents=50)
+        autoselect.first_run(cache)
+        chosen = self.chosen(autoselect.POLICY)
+        self.assertEqual({role: chosen.get(role) for role in ("analysis", "analysis-codex", "documents", "documents-codex", "finance",
+                                                              "finance-codex", "legal", "legal-codex", "planning", "planning-codex")}, {
+            "analysis": "claude-sonnet-9/high", "analysis-codex": "mid/high", "documents": "claude-sonnet-9/low",
+            "documents-codex": "big/high", "finance": "claude-sonnet-9/high", "finance-codex": "big/high",
+            "legal": None, "legal-codex": "big/high", "planning": "claude-opus-9/low", "planning-codex": None})
+
+    def test_index_that_skipped_the_general_choice_falls_back_to_it(self):
+        # Only an older, dearer model has a healthcare score below maximum effort.
+        cache = self.kinds(row("claude", "claude-opus-8", "xhigh", 54, 7.4, 60, healthcare=54), healthcare=50)
+        roles = autoselect.first_run(cache)["roles"]
+        self.assertEqual(autoselect.label(roles["healthcare"]), autoselect.label(roles["analysis"]))
+        self.assertEqual(roles["healthcare"]["index"], "general")
+        # AA may publish no index at all for a kind.
+        self.assertEqual(autoselect.label(roles["economics"]), autoselect.label(roles["analysis"]))
+        self.assertFalse(catalog.due(cache))
+
+    def test_code_roles_need_coding_evidence_when_it_exists(self):
+        cache = self.kinds(row("codex", "talker", "low", 53, .2))
+        autoselect.first_run(cache)
+        self.assertEqual((self.chosen()["routine"], self.chosen()["complex"]), ("talker/low", "talker/low"))
+        cache["benchmark"]["coding"] = dict(scores={"codex/talker": 15, "codex/mid": 61, "claude/claude-opus-9": 70},
+                                            floors=dict.fromkeys(catalog.CODE_ROLES, 57))
+        roles = autoselect.choose(cache)
+        self.assertEqual([autoselect.label(roles[role]) for role in ("routine", "complex", "analysis-codex")],
+                         ["mid/medium", "mid/high", "talker/low"])
+        self.assertEqual((roles["routine"]["coding"], roles["routine"]["score"]), (61, 48))
+        # Without a proven model, general quality decides, as before.
+        cache["benchmark"]["coding"]["scores"] = {"codex/talker": 15}
+        self.assertEqual(autoselect.label(autoselect.choose(cache)["routine"]), "talker/low")
+
+    def test_coding_results_give_scores_and_floors_and_survive_an_outage(self):
+        run = dict(lab="OpenAI", harness="Codex", effort="max", date="2026-12-01", cost=1)
+        runs = [dict(run, id=str(n), model=f"Mid {n}", score=n * 10) for n in range(1, 11)]
+        entries = [dict(provider="codex", model_id="mid-6", keys={"mid6"}, coding_keys={"mid6"})]
+        with patch.object(r, "fetch_text", return_value=""), patch.object(r, "parse_coding_runs", return_value=runs):
+            found = catalog.coding(entries, None)
+        self.assertEqual(found["scores"], {"codex/mid-6": 60})
+        self.assertEqual(found["floors"], {"routine": 70, "complex": 80, "second-opinion": 80, "escalation": 90})
+        with patch.object(r, "fetch_text", side_effect=r.RecommendationError("offline")):
+            self.assertEqual(catalog.coding(entries, found), found)
+
+    def test_older_selection_gains_kinds_without_changing_a_choice_and_stays_readable(self):
+        cache = self.kinds()
+        autoselect.first_run(cache)
+        path = autoselect.path()
+        old = json.loads(path.read_text())
+        self.assertEqual(set(old["roles"]), set(autoselect.SHARED))
+        del old["policy"], old["tasks"]
+        old["roles"]["routine"].update(model="big", effort="medium")
+        path.write_text(json.dumps(old))
+        stale = json.loads(json.dumps(cache))
+        del stale["benchmark"]["schema"]
+        self.assertTrue(catalog.due(stale))
+        autoselect.first_run(stale)
+        self.assertNotIn("planning", autoselect.load()["roles"])
+        autoselect.first_run(cache)
+        self.assertEqual(self.chosen()["routine"], "big/medium")
+        self.assertEqual(self.chosen(["planning"]), {"planning": "claude-opus-9/low"})
+        self.assertEqual(autoselect.changes(cache), [])
+
+    def test_undo_restores_kinds_and_keeps_those_it_never_had(self):
+        autoselect.first_run(self.kinds())
+        before = self.chosen(autoselect.POLICY)
+        self.kinds(row("codex", "next", "low", 52, .3))
+        autoselect.update()
+        self.assertEqual(self.chosen(["analysis-codex"]), {"analysis-codex": "next/low"})
+        autoselect.undo()
+        self.assertEqual(self.chosen(autoselect.POLICY), before)
+
+    def test_notice_joins_kinds_that_share_a_change(self):
+        autoselect.first_run(self.kinds())
+        text = autoselect.notice(self.kinds(row("codex", "next", "low", 52, .3)))[1]
+        self.assertIn("complex, analysis-codex, documents-codex", text)
+        self.assertEqual(text.count("next/low"), 2)
+
+    def test_table_lists_every_kind_for_both_clients(self):
+        autoselect.first_run(self.kinds())
+        with patch("builtins.print") as output:
+            self.assertEqual(a.main(["--cd", str(self.repo), "models", "--table"]), 0)
+        text = output.call_args.args[0]
+        self.assertEqual(len(text.splitlines()), 5 + len(autoselect.KINDS))
+        self.assertRegex(text, r"Analysis +claude-opus-9/low \$1\.40 +mid/high \$0\.70 +general index")
+
+
 class RoutingTests(Base):
     def hint(self, prompt, host="claude", **fields):
         return routing.hint(host, dict(dict(cwd=str(self.repo), prompt=prompt, hook_event_name="UserPromptSubmit"), **fields))
@@ -323,6 +424,33 @@ class RoutingTests(Base):
                        "corrige a gralha na página de autenticação", "how do I write the strategy interface?",
                        "verifica o email", "desenha a arquitectura", "<task-notification>fix it</task-notification>"):
             self.assertIsNone(self.hint(prompt), prompt)
+
+    def test_other_work_is_told_apart_by_subject(self):
+        for prompt, outside, inside in (
+                ("analisa este contrato de arrendamento", "legal", "legal"), ("prepara o orçamento de 2027", "finance", "finance"),
+                ("resume este relatório clínico", "healthcare", "healthcare"), ("calcula a inflação acumulada", "economics", None),
+                ("escreve uma proposta de engenharia civil", "engineering", "engineering"),
+                ("pesquisa ferramentas e compara preços", "analysis", None), ("write a memo on pricing", "documents", "documents"),
+                ("escreve uma proposta de orçamento", "finance", "finance"), ("corrige o cálculo do IVA", None, "routine"),
+                ("cria uma página para a clínica", None, "routine"), ("cria um site de finanças", None, "routine"),
+                ("quanto IVA pago?", None, None), ("como faço um contrato?", None, None), ("cria um evento", None, "routine"),
+                ("analisa o módulo de facturação", None, None), ("analisa o parser de faturas", None, None), ("review the tax logic", None, "review"),
+                ("prepare the invoice export", None, None), ("analisa este ficheiro", "analysis", None), ("write the invoice parser", None, "routine"),
+                ("obrigado", None, None), ("faz", None, None)):
+            self.assertEqual((routing.kind(prompt, False), routing.kind(prompt, True)), (outside, inside), prompt)
+
+    def test_hint_names_the_other_client_only_when_much_cheaper(self):
+        cache = self.cache()
+        cache["benchmark"]["thresholds"]["analysis"] = dict(min_percentile=75, min_intelligence=51)
+        autoselect.first_run(cache)
+        prompt = "compara estas duas ferramentas"
+        self.assertIn("claude-opus-9 at effort low is enough.", self.hint(prompt, cwd=str(self.work)))
+        for item in cache["benchmark"]["rows"]:
+            if item["option"] == dict(provider="codex", model="mid", effort="high"):
+                item["cost_per_task_usd"] = .6
+        autoselect.save(cache, "updated")
+        self.assertIn("Codex with mid at effort high costs less than half", self.hint(prompt, cwd=str(self.work)))
+        self.assertIn("mid at effort high is enough.", self.hint(prompt, "codex", cwd=str(self.work)))
 
     def test_scope_opt_out_pasted_text_and_codex_names(self):
         self.assertIsNone(self.hint("cria um evento", cwd=str(self.work)))
