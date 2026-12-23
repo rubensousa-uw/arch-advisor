@@ -54,7 +54,12 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
             path.write_text(mock)
             path.chmod(0o755)
         self.env = os.environ.copy()
-        self.env["ARCH_ADVISOR_STATE_DIR"] = str(self.base / "adaptive-state")
+        self.env.update(ARCH_ADVISOR_STATE_DIR=str(self.base / "adaptive-state"), ARCH_ADVISOR_REFRESH="0")
+        self.patch(self.base / "adaptive-state/selection.json", dict(version=1, source="updated", known=[], chosen_at=1, roles={
+            role: dict(provider=provider, model=model, effort=effort, score=1, cost_per_task_usd=1)
+            for role, provider, model, effort in (("routine", "codex", "chosen-routine", "medium"), ("complex", "codex", "chosen-complex", "high"),
+                                                  ("second-opinion", "codex", "chosen-reviewer", "medium"),
+                                                  ("second-opinion-claude", "claude", "chosen-claude", "high"))}))
         self.env.pop("ARCH_ADVISOR_CODEX_CONFIG", None)
         self.env.update(CODEX_HOME=str(self.base / "profile"),
                         PATH=str(self.bin) + os.pathsep + self.env.get("PATH", ""),
@@ -94,7 +99,7 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
         self.assertEqual(self.cli("set", "second-opinion", "--provider", "claude", "--model", "sonnet", "--effort", "high").returncode, 0)
         self.assertEqual(self.cli("set", "second-opinion", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "medium").returncode, 0)
         data = self.show()["lanes"]
-        self.assertEqual(data["routine"]["model"], "gpt-6.1-terra")
+        self.assertEqual(data["routine"]["model"], "chosen-routine")
         self.assertEqual(data["second-opinion"]["claude"], {"model": "sonnet", "effort": "high"})
         self.assertEqual(data["second-opinion"]["codex"]["effort"], "medium")
 
@@ -255,6 +260,9 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         env = dict(self.env, TERM="xterm")
+        self.patch(self.base / "adaptive-state/catalog.json", dict(attempt=time.time(), available=None, accounts={
+            "codex": dict(models={"small-model": ["low", "high"], "big-model": ["low", "medium", "max"]}),
+            "claude": dict(models={"claude-model": ["low", "max"]})}))
         process = subprocess.Popen([sys.executable, str(RUNNER), "configure"],
                                    stdin=slave, stdout=slave, stderr=slave, env=env)
         os.close(slave)
@@ -274,22 +282,22 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
         receive(b"Cancel")
         for keys, marker in (
             (b"\r", b"custom"),                         # Routine
-            (b"\x1b[B\x1b[B\r", b"max"),             # Astra model
-            (b"\x1b[A\r", b"Cancel"),                 # Medium effort
+            (b"\x1b[B\x1b[B\r", b"max"),             # auto -> small-model -> big-model
+            (b"\x1b[B\x1b[B\r", b"Cancel"),          # inherit -> low -> medium
             (b"\x1b[B\x1b[B\r", b"claude"),          # Second opinion
             (b"\x1b[B\r", b"custom"),                 # Claude provider
-            (b"\r", b"max"),                          # Opus alias
-            (b"\x1b[B\x1b[B\r", b"Cancel"),          # Claude max
+            (b"\x1b[B\r", b"max"),                  # auto -> claude-model
+            (b"\x1b[B\x1b[B\r", b"Cancel"),          # inherit -> low -> max
             (b"\x1b[B\x1b[B\x1b[B\r", b"Saved"),    # Save
         ):
             os.write(master, keys)
             receive(marker)
         self.assertEqual(process.wait(timeout=3), 0)
         config = json.loads(self.settings.read_text())["lanes"]
-        self.assertEqual((config["routine"]["model"], config["routine"]["effort"]), ("gpt-6.3-astra", "medium"))
+        self.assertEqual((config["routine"]["model"], config["routine"]["effort"]), ("big-model", "medium"))
         self.assertEqual(config["second-opinion"]["provider"], "claude")
         self.assertEqual(config["second-opinion"]["claude"]["effort"], "max")
-        self.assertEqual(config["second-opinion"]["codex"]["effort"], "medium")
+        self.assertEqual(config["second-opinion"]["codex"]["effort"], "auto")
         self.assertEqual(self.calls(), [])
 
     def test_invalid_set_does_not_overwrite_valid_preferences(self):

@@ -1,11 +1,12 @@
 {
   "config_version": 1,
   "_comment": "Codex lanes. Native /config plugin options override legacy user selections and shipped defaults. ARCH_ADVISOR_CONFIG and project .arch-advisor/lanes.json have priority. The second-opinion display name retains the stable 2nd-advisor key.",
+  "_model_note": "auto uses the choice made from your account catalog and Artificial Analysis on the first run (scripts/adaptive.py models). Set a model ID and default_effort to pin a lane.",
   "_efforts_note": "Fallback efforts for custom or undiscovered models. The account catalog supplies model-specific levels. A null declaration disables explicit effort.",
   "lanes": {
     "routine": {
       "agent": "implementer-routine",
-      "model": "gpt-6.1-terra",
+      "model": "auto",
       "efforts": [
         "low",
         "medium",
@@ -15,11 +16,11 @@
       ],
       "timeout_seconds": 600,
       "route_when": "The spec fully determines the outcome: mechanical edits, renames, wiring, boilerplate, tests that mirror an existing pattern, ordinary features with a design decision or two.",
-      "default_effort": null
+      "default_effort": "auto"
     },
     "complex": {
       "agent": "implementer-complex",
-      "model": "gpt-6.2-sol",
+      "model": "auto",
       "efforts": [
         "low",
         "medium",
@@ -28,12 +29,12 @@
         "max"
       ],
       "timeout_seconds": 1800,
-      "route_when": "Judgment the spec cannot capture decides the outcome: subtle concurrency, non-trivial algorithms, security-sensitive paths, gnarly debugging, wide-blast-radius refactors, or the routine lane already failed on a corrected spec. Also the second runner when racing two lanes on one spec.",
-      "default_effort": null
+      "route_when": "Judgment the spec cannot capture decides the outcome: subtle concurrency, non-trivial algorithms, gnarly debugging, wide-blast-radius refactors. Security-sensitive work and tasks that failed twice go to the escalation agent. Also the second runner when racing two lanes on one spec.",
+      "default_effort": "auto"
     },
     "2nd-advisor": {
       "agent": "second-opinion",
-      "model": "gpt-6.3-astra",
+      "model": "auto",
       "efforts": [
         "low",
         "medium",
@@ -43,7 +44,7 @@
       ],
       "timeout_seconds": 900,
       "route_when": "Read-only independent advice at commitment boundaries, after two failed attempts, and once at the end of each deliverable. Never implements.",
-      "default_effort": null
+      "default_effort": "auto"
     }
   }
 }

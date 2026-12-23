@@ -5,9 +5,40 @@ description: Routing doctrine for the architect-as-orchestrator pattern — how 
 
 # Orchestration — the architect's routing doctrine
 
-The session is the architect: it owns requirements, architecture, decomposition, specs, routing, and verification. It should almost never type implementation code. Every implementation task gets routed to the cheapest lane and the lowest reasoning effort that is adequate for it — escalation to the complex lane, or to a higher effort, is deliberate, per task, never a fixed binding — and every finished deliverable gets an independent Codex second opinion before the architect reports done.
+The session is the architect: it owns requirements, architecture, decomposition, specs, routing, and verification. It rarely types implementation code: only small edits whose files are already in context. Every other implementation task gets routed to the cheapest lane and the lowest reasoning effort that is adequate for it — escalation to the complex lane, or to a higher effort, is deliberate, per task, never a fixed binding — and every finished deliverable gets an independent Codex second opinion before the architect reports done.
 
 **Lane models are configuration.** No Codex model slug is hardcoded in an agent. Each lane's codex model, its legal effort rungs and its wall-clock cap live in `lanes.json`, resolved at runtime by `scripts/lane.sh`. Run `lane.sh list` to see what is actually configured before you route — the tables below describe the shipped defaults, and the config is the source of truth.
+
+## Route by task
+
+The `UserPromptSubmit` hook adds one line naming the likely route. It is a keyword
+guess: the user's instructions and what you know about the task win. Without a line,
+decide from this table.
+
+| Task | Where it runs | Why |
+|---|---|---|
+| Questions, analysis, planning | Current session | The context is already here |
+| Small edit, commit | Current session | A lane would first have to read what you already know |
+| Settled implementation | `routine` lane | Clean context at a lower price |
+| Hard debugging, wide refactor | `complex` lane | Same model family, more effort |
+| Failed twice, or security-sensitive | `implementer-escalation` agent | Strongest coder, without the failed context |
+| Final review | `second-opinion` lane | A different model from the one that wrote the code |
+| Running tests | Whoever wrote the code | It already has the context |
+| Documents, strategy | A new session if the subject is new | A cheaper model is enough |
+
+Models and efforts are not listed here because they change. The first run picks them
+from the account catalog and Artificial Analysis; `scripts/adaptive.py models` shows them.
+Saved user and project settings win.
+
+## Keep the cache
+
+- Never change the session's model or effort halfway, and never ask the user to. It
+  discards the cached context. Suggest a new session only for a new subject.
+- Send large work to a lane, which starts with a small context. Keep small work here.
+- Send a correction back to the lane that did the work: pass
+  `RESUME: <CODEX_THREAD_ID>` from its report with only the correction, and no `REASONING:`.
+  Codex keeps the thread's model, effort and cached context.
+- Never use effort `max` or above unless the user asks for it.
 
 ## Cost discipline — the prime directive
 
@@ -25,9 +56,10 @@ What stays with the architect regardless of cost: decomposition, interface desig
 
 | Lane | Ships as | Invoke | Route here when |
 |---|---|---|---|
-| `routine` | GPT-6.1 Terra (effort per task) | `implementer-routine` agent | The spec fully determines the outcome: boilerplate, wiring, CRUD, mechanical edits, straightforward features. **Default lane.** Requires the codex CLI. |
-| `complex` | GPT-6.2 Sol (effort per task, up to `max`) | `implementer-complex` agent | The outcome depends heavily on judgment the spec can't capture: subtle concurrency, non-trivial algorithms, security-sensitive paths, hard debugging, wide-blast-radius refactors — or the routine lane has already failed the task once. Also the second runner when racing two lanes on one spec. One-off escalations, never the default. Requires the codex CLI. |
-| `second-opinion` | GPT-6.3 Astra | `second-opinion` agent | Independent read-only second opinion and mandatory final review; uses Codex CLI, never implements. |
+| `routine` | Automatic choice | `implementer-routine` agent | The spec fully determines the outcome: boilerplate, wiring, CRUD, mechanical edits, straightforward features. **Default lane.** Requires the codex CLI. |
+| `complex` | Automatic choice | `implementer-complex` agent | The outcome depends heavily on judgment the spec can't capture: subtle concurrency, non-trivial algorithms, hard debugging, wide-blast-radius refactors. Also the second runner when racing two lanes on one spec. One-off escalations, never the default. Requires the codex CLI. |
+| `second-opinion` | Automatic choice | `second-opinion` agent | Independent read-only second opinion and mandatory final review; uses Codex CLI, never implements. |
+| `escalation` | Automatic Claude choice | `implementer-escalation` agent, with the `model` and `effort` the hook or `adaptive.py models` names | Security-sensitive changes, or a task that failed twice. Not a Codex lane: Claude writes the code in a clean context, and the Codex second opinion stays the cross-vendor check. |
 
 Choose the Claude session model and effort with `/model` and `/effort` inside
 Claude Code. The plugin's wrappers inherit that model. Use
@@ -37,7 +69,7 @@ cache. No model call is used to change them. There is no separate Claude reviewe
 compatibility alias for `arch-advisor:second-opinion`; both use the stored
 `2nd-advisor` lane key so existing overrides retain their model and effort.
 
-Deciding rule: how much does the outcome depend on judgment the spec can't capture? Little → the default routine lane; you will verify anyway. A lot, and mistakes are costly → escalate to `implementer-complex`, or keep that piece with the architect. A routine-lane task that fails its spec once gets a corrected spec; twice, it escalates — repetition is evidence the task was misclassified.
+Deciding rule: how much does the outcome depend on judgment the spec can't capture? Little → the default routine lane; you will verify anyway. A lot, and mistakes are costly → escalate to `implementer-complex`, or keep that piece with the architect. A task that fails once goes back to the same lane thread with a correction. After a second failure it goes to `implementer-escalation` with a clean spec and the failing evidence.
 
 The implementation lanes are the cross-vendor half of the pattern: their output comes from a non-Anthropic family, so the Claude architect's verification and the advisor review are genuine cross-vendor checks, not same-family self-review. That property depends on the config — if you re-point a lane at a Claude model, you have thrown it away, and the doctrine below no longer buys what it claims.
 
@@ -45,17 +77,11 @@ If a lane returns `unavailable` or `timeout`, say so explicitly in your report a
 
 ## Choosing the reasoning effort
 
-The architect can name an effort per task; it overrides the saved lane default.
-If neither is set, the lane inherits the global Codex default. Pick the lowest
-rung that is adequate for the task.
-
-| Rung | Use for |
-|---|---|
-| `low` / `medium` | Mechanical edits, renames, wiring, boilerplate, config, tests that mirror an existing pattern |
-| `high` | Ordinary features with a couple of design decisions left to the lane; most routine work with real logic in it |
-| `xhigh` | Tricky logic, multi-file changes with interactions, the second attempt after a spec correction |
-| `max` | The hardest single-lane tasks: concurrency, security-sensitive paths, gnarly debugging |
-| `ultra` / `persistent` | Use only when the effective lane lists the requested level. |
+Each automatic lane already has the effort chosen with its model. Omit `REASONING:`
+unless this task clearly needs something else; naming an effort overrides the lane.
+Lower it one step for purely mechanical work, or raise it one step for a tricky part.
+Do not go above `xhigh` unless the user asks: `max` can cost several times more for a
+few points. If neither a lane nor a task effort is set, Codex uses its global default.
 
 Check `scripts/lane.sh list` in the project for effective efforts. The account
 catalog updates daily. Use `scripts/adaptive.py catalog` to see discoveries and
@@ -71,14 +97,14 @@ The architect's model and effort come from Claude Code's `/model` and `/effort`.
 
 ## The spec contract
 
-Implementers share none of your conversation context. Every delegation must first name `WORKSPACE: /absolute/path/to/project`; if it is absent, the lane refuses instead of guessing. This workspace is used for override resolution, Codex execution and verification. The prompt then carries all six parts:
+Implementers share none of your conversation context. Every delegation must first name `WORKSPACE: /absolute/path/to/project`; if it is absent, the lane refuses instead of guessing. This workspace is used for override resolution, Codex execution and verification. The prompt then carries these parts:
 
 1. **Objective** — what to build or change, one paragraph
 2. **Files** — exact paths to create or modify
 3. **Interfaces** — signatures, types, or API shapes the code must match
 4. **Constraints** — project conventions, things not to touch
 5. **Verification** — the command(s) that prove it works
-6. **Reasoning** — one line, `REASONING: <effort>`, chosen from the table above and legal for the target lane per `lane.sh list`
+6. **Reasoning** — normally omitted, so the lane uses its own effort. To override it, one line, `REASONING: <effort>`, legal for the target lane per `lane.sh list`
 
 A spec you can't finish writing is a signal the decision isn't made yet — that's architect work, not a reason to hand the ambiguity to a cheaper model.
 
@@ -114,7 +140,7 @@ pretend they passed. The advisor never delegates implementation.
 
 If the official OpenAI Codex plugin for Claude Code is installed (`codex@openai-codex` under `enabledPlugins` in the user's Claude Code settings; `/plugin list` shows it), its commands become available in the session. It talks to the local `codex` binary over its app-server protocol, so it shares the same install and login as the lanes. The doctrine uses it three ways:
 
-- **`/codex:adversarial-review`** — run it on the accumulated diff *before* the `second-opinion` final review on any deliverable that touched a security-sensitive path, a migration, or an API shape. It adds a specialized pass to the independent Astra review already provided by `second-opinion`. Give the advisor the findings as evidence. `/codex:review` is the lighter pass for ordinary deliverables when the user wants cross-vendor review.
+- **`/codex:adversarial-review`** — run it on the accumulated diff *before* the `second-opinion` final review on any deliverable that touched a security-sensitive path, a migration, or an API shape. It adds a specialized pass to the independent Codex review already provided by `second-opinion`. Give the advisor the findings as evidence. `/codex:review` is the lighter pass for ordinary deliverables when the user wants cross-vendor review.
 - **`/codex:rescue --model <slug> --effort <rung>`** — a write-capable delegation the user can drive directly, with `/codex:status`, `/codex:result`, and `/codex:cancel` for background jobs. Use it when the user asks for it, or for a long-running investigation you want off the session's critical path. It caps effort at `xhigh` and returns Codex's output rather than the lane report, so the architect still reads the diff and re-runs verification itself. For `max`/`ultra`, or whenever you want the structured report and the empty-diff check, use the lanes.
 - **`/codex:setup`** — point the user here when a lane reports `unavailable`; it verifies the binary, version, and login.
 

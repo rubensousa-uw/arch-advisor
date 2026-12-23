@@ -37,20 +37,34 @@ class CatalogTests(unittest.TestCase):
                          ARCH_ADVISOR_CONFIG="", ARCH_ADVISOR_CODEX_CONFIG="")
         env.start()
         self.addCleanup(env.stop)
-        self.models = dict(codex={"gpt-old": ["high"], "gpt-6.1-terra": ["high"], "gpt-new": ["ultra", "persistent"]},
+        self.models = dict(codex={"gpt-old": ["high"], "gpt-6.1-terra": ["high"], "gpt-new": ["medium", "ultra"]},
                            claude={"claude-opus-5": ["low"]})
         self.data = dict(data=[aa("gpt-old (High)", 10, 5), aa("gpt-6.1-terra (High)", 20, 4),
-                               aa("gpt-new (High)", 10, .01), aa("gpt-new (Persistent)", 60, 2),
+                               aa("gpt-new (High)", 10, .01), aa("gpt-new (Medium)", 60, 2),
                                aa("claude-opus-5 (Low)", 60, 1)], intelligence_index_version=5)
-        self.target = dict(provider="codex", model="gpt-new", effort="persistent")
+        self.target = dict(provider="codex", model="gpt-new", effort="medium")
         for mock in (patch.object(r, "api_key", return_value=("private-key", False)),
                      patch.object(r, "load_aa", return_value=self.data),
                      patch("shutil.which", side_effect=lambda name: name),
                      patch.object(catalog, "discover", side_effect=lambda p: (self.models[p], ["hidden"]))):
             mock.start()
             self.addCleanup(mock.stop)
+        self.pin()
         self.cache = catalog.refresh()
         self.args = a.build_parser("codex").parse_args(["--cd", str(self.work), "accept", ""])
+
+    def pin(self):
+        """Saved lanes from an earlier version, so benchmark proposals have a baseline."""
+        (self.work/"codex/arch-advisor").mkdir(parents=True)
+        (self.work/"codex/arch-advisor/config.json").write_text(json.dumps(dict(lanes={
+            "routine": dict(model="gpt-6.1-terra", effort="high"), "complex": dict(model="gpt-old", effort="high"),
+            "second-opinion": dict(codex=dict(model="gpt-old", effort="high"))})))
+        lanes = json.loads((ROOT/"config/lanes.json").read_text())
+        for name, model in (("routine", "gpt-6.1-terra"), ("complex", "gpt-old"), ("2nd-advisor", "gpt-old")):
+            lanes["lanes"][name].update(model=model, default_effort=None)
+        lanes["lanes"]["routine"]["efforts"] = ["low", "medium", "high", "ultra"]
+        (self.work/"claude/arch-advisor").mkdir(parents=True)
+        (self.work/"claude/arch-advisor/lanes.json").write_text(json.dumps(lanes))
 
     def test_revision_and_refresh_change_id_but_not_notice_or_rejection(self):
         def routine():
@@ -195,9 +209,9 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(launch.call_args.kwargs["stdout"], subprocess.DEVNULL)
 
     def test_menus_and_execution_reject_incompatible_efforts(self):
-        with patch.object(advisor, "picker", side_effect=["gpt-new", "persistent"]) as picker:
+        with patch.object(advisor, "picker", side_effect=["gpt-new", "medium"]) as picker:
             self.assertEqual(advisor.pick_option("Routine", "codex", self.target), self.target)
-            self.assertEqual(picker.call_args.args[1], ["inherit", "ultra", "persistent"])
+            self.assertEqual(picker.call_args.args[1], ["inherit", "medium", "ultra"])
         for choice in (dict(self.target, effort="high"), dict(self.target, model="hidden", effort=None),
                        dict(provider="claude", model="opus", effort="high")):
             with self.assertRaises(ValueError):
@@ -208,9 +222,9 @@ class CatalogTests(unittest.TestCase):
                        if host == "codex" else [str(ROOT/"scripts/run-lane.sh"), "routine", "--cd", ".", "--sandbox", "workspace-write"])
             result = subprocess.run(command+["--dry-run"], cwd=self.work, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("persistent", result.stdout)
+            self.assertIn("medium", result.stdout)
             self.assertEqual(subprocess.run(command+["--dry-run", "--effort", "high"], cwd=self.work, capture_output=True).returncode, 4)
-        config = json.loads((ROOT/"config/lanes.json").read_text())
+        config = json.loads((self.work/"claude/arch-advisor/lanes.json").read_text())
         config["lanes"]["routine"]["efforts"] = ["ultra"]
         (self.work/".arch-advisor/lanes.json").write_text(json.dumps(config))
         self.assertNotEqual(subprocess.run(command+["--dry-run"], cwd=self.work, capture_output=True).returncode, 0)
@@ -256,6 +270,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(a.evaluations(self.work, "codex", "general")["roles"][1]["reason"], "local_regression")
 
     def test_notice_is_local_deduplicated_and_matches_report(self):
+        event = dict(session_id="first", cwd=str(self.work), hook_event_name="UserPromptSubmit", prompt="hello")
+        self.assertIn("models chosen from your account", observe.handle("claude", event))
         for host in ("codex", "claude"):
             event = dict(session_id="test", cwd=str(self.work), hook_event_name="UserPromptSubmit", prompt="fix code")
             with patch.object(catalog, "discover", side_effect=AssertionError), patch.object(r, "fetch_json", side_effect=AssertionError):

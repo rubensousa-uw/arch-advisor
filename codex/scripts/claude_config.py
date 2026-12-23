@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import autoselect
 import catalog
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,9 +62,10 @@ def base_config(config_path, lane, workspace):
         model_key, effort_key = prefix + '_model', prefix + '_effort'
         selected = options.get(model_key, 'default')
         effort = options.get(effort_key, 'default')
-        for key, value in ((model_key, selected), (effort_key, effort)):
-            if value not in schema[key]['options']:
-                raise ValueError(f'Invalid saved option {key}; choose a value in /config')
+        if not catalog.valid_id(selected):
+            raise ValueError(f'Invalid saved option {model_key}; use default, custom or a model ID in /config')
+        if effort not in schema[effort_key]['options']:
+            raise ValueError(f'Invalid saved option {effort_key}; choose a value in /config')
         if selected != 'default':
             model = options.get(prefix + '_custom_model', '') if selected == 'custom' else selected
             if not catalog.valid_id(model):
@@ -95,6 +97,17 @@ def categories(config, workspace, context):
     return config
 
 
+def finalize(config):
+    """Replace automatic lane settings with the stored choice; None leaves the Codex default in place."""
+    for key, entry in config['lanes'].items():
+        automatic = entry.get('model') == autoselect.AUTO
+        role = 'second-opinion' if key == '2nd-advisor' else key
+        entry['model'], entry['default_effort'] = autoselect.resolve(role, entry.get('model'), entry.get('default_effort'))
+        if automatic:
+            entry['_automatic'] = True
+    return config
+
+
 def allowed(config_path, model, declared, cache):
     supported = catalog.levels('codex', model, declared, cache)
     if declared is None or config_path.resolve() == ROOT / 'config/lanes.json':
@@ -103,13 +116,13 @@ def allowed(config_path, model, declared, cache):
 
 
 def effective(config_path, lane, workspace, context):
-    config = categories(base_config(config_path, lane, workspace), workspace, context)
+    config = finalize(categories(base_config(config_path, lane, workspace), workspace, context))
     cache = catalog.read()
     for key, entry in config['lanes'].items():
         if lane is not None and key != lane:
             continue
         model, declared = entry['model'], entry.get('efforts')
-        if not catalog.valid_id(model):
+        if not catalog.valid_id(model) and not (model is None and entry.get('_automatic')):
             raise ValueError('Invalid lane model')
         if declared is not None and (not isinstance(declared, list) or any(e not in catalog.EFFORTS for e in declared)):
             raise ValueError('Invalid declared efforts')

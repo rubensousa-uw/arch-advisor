@@ -8,8 +8,10 @@ import time
 import uuid
 
 import adaptive as a
+import autoselect
 import catalog
 import monitor
+import routing
 from classification import classify, difficulty, followup, refine
 from evidence import inspect_turn
 
@@ -28,16 +30,21 @@ def transcript(host, event):
 
 
 def handle(host, event):
-    if (os.getenv("ARCH_ADVISOR_TELEMETRY") == "0" or os.getenv("ARCH_ADVISOR_NESTED") == "1"
-            or event.get("agent_id") or not event.get("session_id") or not event.get("cwd")):
+    if (os.getenv("ARCH_ADVISOR_NESTED") == "1" or event.get("agent_id")
+            or not event.get("session_id") or not event.get("cwd")):
         return
     kind = event["hook_event_name"]
-    message = measure(host, event, kind)
+    # Model updates need no measurement, so they keep working with collection turned off.
+    measured = os.getenv("ARCH_ADVISOR_TELEMETRY") != "0"
+    message = measure(host, event, kind) if measured else None
     if kind not in ("UserPromptSubmit", "Stop") or os.getenv("ARCH_ADVISOR_REFRESH") == "0":
         return message
     try:
         catalog.schedule()
         if not message:
+            note = autoselect.unseen(catalog.read())
+            if note or not measured:
+                return note
             context = os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
             workspace = Path(event["cwd"])
             session = a.digest([a.scope_id(workspace, host), event["session_id"]])
@@ -206,11 +213,18 @@ def notice(decision, description, detail):
 
 
 if __name__ == "__main__":
+    output = {}
     try:
         event = json.load(sys.stdin)
+        try:
+            hint = routing.hint(sys.argv[1], event)
+            if hint:
+                output["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": hint}
+        except Exception:
+            pass  # Routing is advice; measurement continues without it.
         message = handle(sys.argv[1], event)
         if message:
-            print(json.dumps({"systemMessage": message}))
+            output["systemMessage"] = message
     except Exception:
         try:
             if os.getenv("ARCH_ADVISOR_TELEMETRY") != "0" and os.getenv("ARCH_ADVISOR_NESTED") != "1":
@@ -219,4 +233,6 @@ if __name__ == "__main__":
         except Exception:
             pass
         # Observability must never block the user or expose event contents.
-        print(json.dumps({"systemMessage": "Arch Advisor: local measurement unavailable."}))
+        output["systemMessage"] = "Arch Advisor: local measurement unavailable."
+    if output:
+        print(json.dumps(output))

@@ -19,10 +19,12 @@ import time
 import uuid
 
 import monitor
+import autoselect
 import catalog
 import claude_config
 from catalog import EFFORTS, atomic_write, state_dir
 import comparisons
+import threads
 from evidence import SIGNALS, STATUSES
 from classification import DIFFICULTIES, difficulty as infer_difficulty
 
@@ -156,9 +158,16 @@ def feedback(workspace, host, task_id, outcome, evidence):
 
 class Usage:
     """Retain only numeric usage fields; discard all other provider output."""
-    def __init__(self):
+    def __init__(self, resumed=None):
         self.values = dict.fromkeys(("tokens", "api_cost_usd", "quota_units", "quota_key", *BREAKDOWN))
         self.incomplete = set()
+        # Codex reports totals for the whole thread, so a resumed run subtracts what came before.
+        self.before = {}
+        if resumed:
+            try:
+                self.before = threads.read(resumed)["totals"] or dict.fromkeys(threads.FIELDS)
+            except (threads.ThreadError, OSError):
+                self.before = dict.fromkeys(threads.FIELDS)
 
     def feed(self, line, provider):
         try:
@@ -167,6 +176,9 @@ class Usage:
                 return
             usage = event.get("usage")
             if provider == "codex" and event.get("type") == "turn.completed" and isinstance(usage, dict):
+                if self.before:
+                    usage = {key: usage[key] - self.before[key] if all(
+                        type(source.get(key)) is int for source in (usage, self.before)) else None for key in threads.FIELDS}
                 # Codex includes cached input in input_tokens.
                 self.add("input_tokens", usage.get("input_tokens"))
                 self.add("output_tokens", usage.get("output_tokens"))
@@ -233,6 +245,16 @@ def collect(workspace, host, role, provider, model, effort, duration, exit_code,
         return None
 
 
+def thread_id(line):
+    if '"thread.started"' not in line:
+        return None
+    try:
+        event = json.loads(line)
+        return event["thread_id"] if event.get("type") == "thread.started" else None
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return None
+
+
 def capture(args):
     argv = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not argv:
@@ -242,7 +264,7 @@ def capture(args):
     inferred = data is not None and not args.difficulty and not os.getenv("ARCH_ADVISOR_DIFFICULTY")
     if inferred:
         args.difficulty = infer_difficulty(data[:2048].decode("utf-8", "ignore").casefold(), args.role)
-    started, usage = time.monotonic(), Usage()
+    started, usage = time.monotonic(), Usage(args.resume)
     process = subprocess.Popen(argv, env={**os.environ, "ARCH_ADVISOR_NESTED": "1"},
                                stdin=subprocess.PIPE if data is not None else None,
                                stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
@@ -270,6 +292,9 @@ def capture(args):
             sys.stdout.write(line)
             sys.stdout.flush()
             usage.feed(line, args.provider)
+            thread = thread_id(line)
+            if thread:
+                print(f"CODEX_THREAD_ID: {thread} (resume it for corrections)", file=sys.stderr, flush=True)
         code = process.wait()
         if data is not None:
             writer.join()
@@ -636,7 +661,7 @@ def current(workspace, host, role, context="general"):
     key = "2nd-advisor" if role == "second-opinion" else role
     path = claude_config.config_path(workspace)
     base = claude_config.base_config(path, key, workspace)
-    entry = claude_config.categories(base, workspace, context)["lanes"][key]
+    entry = claude_config.finalize(claude_config.categories(base, workspace, context))["lanes"][key]
     return {"provider": "codex", "model": entry["model"], "effort": entry.get("default_effort")}
 
 
@@ -848,6 +873,11 @@ def evaluate(workspace, host, context, role, rows, cache, candidates):
             context = max(direct, key=lambda r: r["last_attempt_at"])["context"]
             group = [r for r in direct if r["context"] == context]
     group = [dict(r, option=catalog.resolved(r["option"], cache)) for r in group]
+    if configured and configured == autoselect.option(
+            "second-opinion-claude" if role == "second-opinion" and configured["provider"] == "claude" else role):
+        # One notice covers every automatic lane; see autoselect.notice.
+        return {"role": role, "context": context, "from": configured, "configured": configured,
+                "action": "keep", "reason": "automatic_selection"}
     baseline = catalog.resolved(configured, cache)
     counts = defaultdict(int)
     for task in group:
@@ -864,7 +894,8 @@ def evaluate(workspace, host, context, role, rows, cache, candidates):
               "action": "keep", "baseline": local_samples(group, baseline), **floor}
     if context.startswith("direct-") and not group:
         return dict(result, reason="no_observed_task")
-    eligible = [r for r in candidates if r["intelligence"] >= floor["min_intelligence"]]
+    eligible = [r for r in candidates if r["intelligence"] >= floor["min_intelligence"]
+                and r["option"]["effort"] not in catalog.HEAVY]
     if not eligible:
         return dict(result, reason="no_eligible_model")
     if configured and host == "claude":
@@ -1098,6 +1129,7 @@ def build_parser(default_host):
     capture_parser.add_argument("--model", required=True)
     capture_parser.add_argument("--effort", choices=EFFORTS)
     capture_parser.add_argument("--task-id")
+    capture_parser.add_argument("--resume", help="Codex thread being continued; its earlier tokens are not counted again")
     capture_parser.add_argument("--context")
     capture_parser.add_argument("--classify-stdin", action="store_true", help=argparse.SUPPRESS)
     capture_parser.add_argument("--difficulty", choices=DIFFICULTIES)
@@ -1111,6 +1143,9 @@ def build_parser(default_host):
     health = sub.add_parser("doctor", help="Read hook health and coverage for both hosts without creating history")
     health.add_argument("--inspect", action="store_true", help="Ask installed clients for Codex hook trust and Claude login status")
     sub.add_parser("catalog", help="Show cached models, efforts and benchmark status")
+    models = sub.add_parser("models", help="Show the automatic model choice and any newer suggestion")
+    models.add_argument("--update", action="store_true", help="Choose again from current data, for every project")
+    models.add_argument("--undo", action="store_true", help="Restore the choice before the last update")
     sub.add_parser("refresh", help="Refresh client and AA data without inference").add_argument("--available", type=Path)
     if default_host == "claude":
         sub.add_parser("configure", help="Choose a project model and effort").add_argument("--context", default="general")
@@ -1160,6 +1195,12 @@ def main(argv=None, default_host="codex"):
             value = report(args.cd, args.host, parser, valid_text(args.context, "task class"))
         elif args.action == "catalog":
             value = catalog.read()
+        elif args.action == "models":
+            try:
+                value = autoselect.undo() if args.undo else autoselect.update() if args.update else autoselect.load()
+            except ValueError as error:
+                raise AdaptiveError(str(error)) from None
+            value = dict(value, suggested=autoselect.changes(catalog.read()))
         elif args.action == "refresh":
             value = catalog.refresh(available=json.loads(args.available.read_text()) if args.available else None)
         elif args.action == "configure":

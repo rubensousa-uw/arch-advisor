@@ -32,6 +32,12 @@ class AdaptiveTests(unittest.TestCase):
         for key in ('ARCH_ADVISOR_CONFIG', 'ARCH_ADVISOR_CODEX_CONFIG', 'ARCH_ADVISOR_TELEMETRY',
                     'ARCH_ADVISOR_TASK_ID', 'ARCH_ADVISOR_TASK_CLASS'):
             os.environ.pop(key, None)
+        # A stored automatic choice stands in for the first run; nothing here reads the network.
+        choice = dict(provider='codex', effort='high', score=1, cost_per_task_usd=1)
+        (self.base / 'state').mkdir()
+        (self.base / 'state/selection.json').write_text(json.dumps(dict(version=1, source='updated', chosen_at=1, known=[], roles={
+            'routine': dict(choice, model='gpt-routine'), 'complex': dict(choice, model='gpt-complex'),
+            'second-opinion': dict(choice, model='gpt-reviewer')})))
         self.baseline = adaptive.current(self.work, 'codex', 'routine')
         self.new = dict(provider='codex', model='gpt-new', effort='high')
         self.allowed = {(c['provider'], c['model']) for c in (self.baseline, self.new)}

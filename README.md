@@ -1,9 +1,9 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.11.0** at the
-repository root and **Codex 1.8.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.12.0** at the
+repository root and **Codex 1.9.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
-plus a second opinion from Astra **or Claude**, configured through a local
+plus a second opinion from Codex **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
 preferences. The instructions below describe the Claude Code package.
 
@@ -14,18 +14,67 @@ each deliverable. Choose your Claude model directly inside Claude Code.
 | Component | Role | Default model |
 |---|---|---|
 | Claude session | Architecture and coordination | Your choice via `/model` |
-| `implementer-routine` | Routine implementation through Codex CLI | `gpt-6.1-terra` |
-| `implementer-complex` | Complex implementation through Codex CLI | `gpt-6.2-sol` |
-| `second-opinion` | Independent read-only advice and final review through Codex CLI | `gpt-6.3-astra` |
+| `implementer-routine` | Routine implementation through Codex CLI | Automatic |
+| `implementer-complex` | Complex implementation through Codex CLI | Automatic |
+| `second-opinion` | Independent read-only advice and final review through Codex CLI | Automatic |
+| `implementer-escalation` | Security-sensitive changes and tasks that failed twice, written by Claude | Automatic |
 
-The agents' Claude wrappers inherit the session model. The actual Codex models
-come from `config/lanes.json` and your persistent selections. There is no separate
+The agents' Claude wrappers inherit the session model. The actual models come from
+the [automatic choice](#automatic-model-choice) or your saved settings. There is no separate
 Claude advisor or pinned Opus reviewer.
 
 This is a fork of [DannyMac180/fable-advisor](https://github.com/DannyMac180/fable-advisor).
 Codex models, allowed reasoning efforts and wall-clock caps are resolved at runtime
 by `scripts/lane.sh`; explicit task effort overrides saved defaults and is
 validated before a call.
+
+## Automatic model choice
+
+No model IDs are fixed in the package. Lanes ship as `auto`:
+
+1. **First run.** The first session or lane call reads your account's model lists and
+   Artificial Analysis (AA), applies the rules below and stores the result in
+   `~/.local/state/arch-advisor/selection.json`. This takes a few seconds, uses no
+   inference and shows one notice. Claude Code and Codex share the choice.
+2. **Every day, in the background.** The same rules run on fresh data. When a model that
+   was not measured before wins a role, or a chosen model leaves your account, you get one
+   notice. Nothing changes until you run `adaptive.py models --update`.
+
+| Role | Runs on | Cheapest option at or above | Benchmark |
+|---|---|---|---|
+| Routine | Codex | P70 | AA Intelligence Index |
+| Complex | Codex | P75 | AA Intelligence Index |
+| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the implementers' models | AA Intelligence Index |
+| Escalation (failed twice, security) | Claude | P90 | AA Intelligence Index |
+| Documents | Claude | P75 | AA Strategy and Ops Index |
+
+Efforts `max` and above are never chosen or suggested. Every measured effort competes, so
+a better model at a low effort can beat a cheaper model at a high one. The free AA API has
+no coding score, so these rules use general quality as a stand-in; check the coding row of
+`recommend` when that matters.
+
+```sh
+python3 /path/to/plugin/scripts/adaptive.py models            # current choice and any suggestion
+python3 /path/to/plugin/scripts/adaptive.py models --update   # choose again from current data
+python3 /path/to/plugin/scripts/adaptive.py models --undo     # restore the previous choice
+```
+
+Saved user and project settings always win over the automatic choice. Without an AA key,
+automatic lanes use your Codex default model and say so. Run `recommend` in a terminal to
+add a key.
+
+## Routing by task
+
+On each prompt, a local hook classifies the task by keywords and may add one line for the
+session, such as `code change → implementer-routine (model, effort)`. It costs no model
+call and stores nothing. The line comes after your prompt, so cached context stays valid.
+Questions, planning, commits and small edits get no line and stay in the session. It is
+advice: your instructions win. Set `ARCH_ADVISOR_ROUTING=0` to turn it off.
+
+A correction resumes the lane's Codex thread instead of starting again. The runner prints
+`CODEX_THREAD_ID`; pass it back with `--resume`. The thread keeps its own model and effort,
+because changing either discards its cache. Do not change your session's `/model` or
+`/effort` halfway for the same reason: start a new session for a new subject.
 
 ## Daily model updates
 
@@ -34,7 +83,8 @@ both clients. It reads CLI model lists without inference and fetches Artificial
 Analysis (AA) benchmarks when a key is available. The next hook can show a
 proposal ID. No prompt, project history or code goes to AA. Use
 `ARCH_ADVISOR_REFRESH=0` to disable background checks and benchmark notices.
-`ARCH_ADVISOR_TELEMETRY=0` also disables automatic collection.
+`ARCH_ADVISOR_TELEMETRY=0` disables automatic collection; model checks and
+model-choice notices continue.
 
 Run these from the project with the relevant installed package path.
 
@@ -105,7 +155,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.11.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.12.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash
@@ -123,20 +173,19 @@ account catalog or run `python3 /path/to/plugin/scripts/adaptive.py configure --
 in a terminal. Confirming Save writes only the selected project's Claude category.
 
 Inside Claude Code, open **`/config`** and find the **arch-advisor** option rows.
-There are model and default effort lists for **Routine**, **Complex** and
-**Second opinion**, plus a custom model ID field for each lane. These are native
+There is a model field and a default effort list for **Routine**, **Complex** and
+**Second opinion**. These are native
 Claude Code controls: changing a value does not prompt a model, spend inference
 tokens, or run a conversational skill. `/arch-advisor:configure` has been removed.
 
-- Model: choose `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`, or `custom`. The previous
-  `gpt-6-luna`, `gpt-6.1-sol` and `gpt-6-astra` choices remain available. For
-  `custom`, fill the lane's custom model ID field, then select `custom`. Future
-  IDs need no plugin update.
+- Model: leave `default` for the automatic choice, or type any model ID to pin it.
+  `scripts/adaptive.py catalog` lists the IDs in your account. IDs saved by earlier
+  versions keep working, and so does `custom` with the custom model ID field.
 - The static effort list includes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
   `max`, `ultra` and `persistent`. Choose a level shown by `scripts/lane.sh list`
   for your model, or `inherit` for the global Codex default.
-- `default` preserves the previous lane setting, or the shipped setting if none
-  exists. This keeps configurations from 6.2.x working until you change them.
+- `default` keeps a setting from an older `lanes.json` if you have one; otherwise it
+  uses the automatic choice. A pinned model with effort `default` inherits Codex's effort.
 
 Claude Code stores the non-sensitive fields under
 `pluginConfigs["arch-advisor@arch-advisor"].options` in user `settings.json`.
@@ -150,7 +199,7 @@ using a model:
 ```bash
 claude plugin configure arch-advisor@arch-advisor --json
 claude plugin configure arch-advisor@arch-advisor --values-stdin <<'OPTIONS'
-{"routine_model":"gpt-6.1-terra","routine_effort":"medium","complex_model":"gpt-6.2-sol","complex_effort":"high","second_opinion_model":"gpt-6.3-astra","second_opinion_effort":"high"}
+{"routine_model":"default","routine_effort":"default","complex_model":"YOUR-MODEL-ID","complex_effort":"high"}
 OPTIONS
 ```
 
@@ -219,13 +268,15 @@ means the union; enabling OpenCode Go adds its candidates too.
 
 | Component | Minimum general-intelligence percentile |
 | --- | --- |
-| Session | P75 |
-| `implementer-routine` | P50 |
-| `implementer-complex` | P90 |
-| `second-opinion` | P90 |
+| Session | P90 |
+| `implementer-routine` | P70 |
+| `implementer-complex` | P75 |
+| `second-opinion` | P80 |
 | `verifier` (verification/tests) | P75 |
+| `implementer-escalation` | P90 |
 
 For every role, choose the **cheapest frontier model meeting the quality floor**.
+Efforts `max` and above appear in the comparison but are never suggested.
 This adapts the minimum-quality/lowest-price idea from the
 [OpenRouter Pareto Router](https://openrouter.ai/docs/guides/routing/routers/pareto-router);
 it does not call OpenRouter or use its curated coding tiers. The defaults above
@@ -236,7 +287,7 @@ Override them explicitly, for example:
 python3 scripts/recommend.py --min-percentile routine=40 --min-percentile complex=80
 ```
 
-The fifth role, `verification`, runs tests, checks acceptance criteria and looks
+The last role, `verification`, runs tests, checks acceptance criteria and looks
 for regressions after implementation, reporting evidence separately from the code
 review. Adjust its floor with `--min-percentile verification=80`. Its model is
 selected by the same Pareto/cost rule across active subscriptions. There is no
@@ -272,6 +323,12 @@ access**. To restrict to account-confirmed catalog IDs, use `--available access.
 {"claude": ["claude-haiku-5-5"], "codex": ["gpt-6-luna"], "opencode": ["deepseek-v4.1-flash"]}
 ```
 
+The report also lists models.dev facts for each frontier model: list prices
+(input, cache read and output), long-context prices, context window, release date and
+documented efforts. Catalog models without an exact AA match are shown separately,
+newest first. These facts never affect the ranking. Missing values appear as `—`, and
+an AA effort that models.dev does not document is flagged.
+
 Include a list for every selected provider. Names and punctuation are matched
 conservatively, retaining AA effort variants and using exact release slugs before
 display names. Unknown matches are reported instead of guessed. Model IDs for
@@ -292,8 +349,8 @@ not coding-only; the deprecated Coding/Agentic indexes are not used. Missing or
 invalid intelligence/cost data is excluded. Authentication, rate-limit, malformed
 data and pagination failures stop the comparison rather than use old rankings.
 The output includes AA attribution, index version, retrieval time, exclusions
-and unverified access/region/privacy caveats. No scraped leaderboard or historic
-price list is bundled.
+and unverified access/region/privacy caveats. The Terminal-Bench page is
+read live; no leaderboard copy or historic price list is bundled.
 
 For reproducible offline analysis, `--data complete-aa.json --catalog models.json`
 accepts snapshots and labels the report accordingly. The AA JSON must use the
@@ -301,6 +358,27 @@ v2 envelope with all models in one page (`page: 1`, `total_pages: 1`,
 `has_more: false`). `retrieved_at` is the time the helper read the data, not proof
 of snapshot freshness. The Codex package also exposes `advisor.py recommend`
 and **Suggest models (Artificial Analysis)** in its existing `configure` menu.
+
+### Best model by kind of work
+
+One index cannot describe every job, so the report also compares your models per kind of
+work. Each row has its own benchmark and its own P75 floor; compare scores within a row only.
+
+| Work | Benchmark | Cost used | Compares efforts |
+| --- | --- | --- | --- |
+| Coding | [Terminal-Bench 4.1](https://www.tbench.ai/) | Measured cost per trial | No |
+| Planning and general work | AA Intelligence Index | AA cost per task | Yes |
+| Strategy, finance, legal, healthcare, engineering, economics | AA capability indexes | AA Intelligence Index cost, as a proxy | Yes |
+
+Most coding results exist only at a model's highest effort: use that row to pick a model,
+not an effort. Claude and Codex models count only when run in Claude Code or Codex;
+OpenCode Go models use whichever CLI was tested, which is shown. AA's Engineering Index
+covers engineering disciplines, and only 15% of it measures coding.
+
+Role suggestions still use the general index, so check the coding row before choosing an
+implementer model. Coding results are read live from the public leaderboard page. If that
+page changes or is offline, the row is omitted with a note. Runs with `--catalog` skip it
+unless `--coding page.html` gives a saved copy.
 
 ## Advanced lane configuration
 

@@ -1,0 +1,116 @@
+"""Suggest where a prompt should run, by kind of task. Local keywords only: no model call, nothing stored.
+
+The hint is added after the prompt, so it never invalidates the session's cached context.
+It stays silent for work that belongs in the current session and when the task is unclear.
+"""
+import os
+from pathlib import Path
+import re
+
+import autoselect
+from classification import classify, difficulty, followup, normalized
+
+SECURITY = re.compile(r"\b(?:seguranca|security|vulnerab\w*|xss|csrf|ssrf|sql injection|autenticacao|authentication|"
+                      r"autorizacao|authorization|encryption|encriptacao|criptografia)\b")
+HARD = re.compile(r"\b(?:refactor(?:ing)?|refatora[r]?|debug|diagnostica[r]?|diagnose|investiga[r]?|investigate|migra[r]?|"
+                  r"migracao|migration|deadlock|race condition|concurrency|concorrencia)\b")
+TESTS = re.compile(r"\b(?:tests?|testes?|testa[r]?|suite|pytest|unittest|lint)\b")
+DOCUMENT = re.compile(r"\b(?:escreve[r]?|cria[r]?|redige|redigir|prepara[r]?|faz|write|draft|prepare|create)\b.{0,40}?"
+                      r"\b(?:proposta|proposal|estrategia|strategy|memo|artigo|article|newsletter|comunicado|"
+                      r"business case|pitch|documento)\b")
+PASTED = re.compile(r"<pasted_content\b.*?(?:</pasted_content[^>]*>|$)", re.S)
+
+
+def kind(prompt, repository):
+    """Return a task that has a better place than the current session, or None."""
+    text = normalized(prompt)
+    role, context = classify(prompt)
+    name = context.removeprefix("direct-")
+    if name.startswith("version-control"):
+        return None
+    if DOCUMENT.search(text):
+        return "documents"
+    if not repository or name.startswith(("analysis", "general")):
+        return None
+    if name.startswith("review"):
+        return "review"
+    if name.startswith("tests"):
+        return "tests" if TESTS.search(text) else None
+    if SECURITY.search(text):
+        return "escalation"
+    if HARD.search(text):
+        return "complex"
+    if name.startswith("design") or difficulty(prompt, role) == "simple":
+        return None
+    return "routine"
+
+
+def lane(host, workspace, role):
+    """Name a lane with the settings it will really use, including saved overrides."""
+    if role == "second-opinion":
+        where = "the arch-advisor:second-opinion agent" if host == "claude" else "`advisor.py opinion`"
+    else:
+        where = f"the arch-advisor:implementer-{role} agent" if host == "claude" else f"`advisor.py run {role}`"
+    try:
+        context = os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
+        if host == "codex":
+            import advisor
+            _, model, effort, _ = advisor.selection(advisor.effective(workspace, context)[0], role)
+        else:
+            import claude_config
+            key = "2nd-advisor" if role == "second-opinion" else role
+            entry = claude_config.effective(claude_config.config_path(workspace), key, workspace, context)["lanes"][key]
+            model, effort = entry["model"], entry["default_effort"]
+        return f"{where} ({model or 'client default model'}, effort {effort or 'inherited'})"
+    except (OSError, ValueError, KeyError, TypeError):
+        return where
+
+
+def escalation(host, workspace):
+    if host == "codex":
+        return lane(host, workspace, "complex")
+    chosen = autoselect.option("escalation")
+    if not chosen:
+        return "the arch-advisor:implementer-escalation agent"
+    alias = re.match(r"claude-([a-z]+)-", chosen["model"])
+    return (f"the arch-advisor:implementer-escalation agent with model {alias.group(1) if alias else chosen['model']}"
+            + (f" and effort {chosen['effort']}" if chosen["effort"] else ""))
+
+
+def hint(host, event):
+    if (os.getenv("ARCH_ADVISOR_ROUTING") == "0" or os.getenv("ARCH_ADVISOR_NESTED") == "1" or event.get("agent_id")
+            or event.get("hook_event_name") != "UserPromptSubmit" or not event.get("cwd")):
+        return None
+    prompt = PASTED.sub(" ", event.get("prompt") or "").strip()
+    # Slash commands and automatic messages (subagent reports, schedules) are not requests to route.
+    if not prompt or prompt[0] in "/<":
+        return None
+    workspace = Path(event["cwd"]).resolve()
+    repository = any((folder / ".git").exists() for folder in (workspace, *workspace.parents))
+    verdict, action, retry = followup(prompt)
+    if repository and (retry or verdict == "rejected"):
+        advice = ("correction → if a lane wrote this, send it back to the same lane with its CODEX_THREAD_ID, so its context "
+                  "stays cached; otherwise fix it here. If it has now failed twice, use "
+                  f"{escalation(host, workspace)} with a clean specification.")
+    else:
+        task = kind(action, repository) if action else None
+        if not task:
+            return None
+        if task == "documents":
+            chosen = autoselect.option("documents") if host == "claude" else None
+            if not chosen:
+                return None
+            advice = (f"document → {chosen['model']} at effort {chosen['effort'] or 'default'} is enough. If this is a new "
+                      "subject, tell the user once that a new session with it costs less. Never change model or effort in this session.")
+        elif task == "tests":
+            advice = "tests → if a lane wrote the code, resume that lane with its CODEX_THREAD_ID; otherwise run them here."
+        elif task == "review":
+            advice = f"review → {lane(host, workspace, 'second-opinion')}."
+        elif task == "escalation":
+            advice = f"security-sensitive change → {escalation(host, workspace)}."
+        elif task == "complex":
+            advice = f"hard debugging or wide refactor → {lane(host, workspace, 'complex')}. A quick look stays here."
+        else:
+            advice = (f"code change → {lane(host, workspace, 'routine')} once the specification is settled. A small edit, "
+                      "or one whose files you already have in context, stays here.")
+    return "Arch Advisor route (keyword guess; the user's instructions win): " + advice

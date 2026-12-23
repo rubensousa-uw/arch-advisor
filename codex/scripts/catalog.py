@@ -11,6 +11,8 @@ import time
 
 LEGACY = ("low", "medium", "high", "xhigh", "max")
 EFFORTS = ("none", "minimal", *LEGACY, "ultra", "persistent")
+# Never proposed automatically: these efforts multiply token use for small gains.
+HEAVY = ("max", "ultra", "persistent")
 DAY = 86400
 
 
@@ -150,6 +152,12 @@ def benchmark(key, accounts, providers, available):
     candidates, _, _ = r.candidates(data["data"], entries)
     if not candidates:
         raise ValueError("No benchmark matches")
+    # Written work is judged on its own index; its floor is optional because AA may not publish it.
+    strategy = {item["id"]: item["intelligence"] for item in r.candidates(data["data"], entries, r.STRATEGY_INDEX)[0]}
+    try:
+        thresholds.update(r.quality_thresholds(data, {"documents": r.TASK_PERCENTILE}, r.STRATEGY_INDEX)[0])
+    except r.RecommendationError:
+        pass
     rows = []
     for item in candidates:
         effort = r.benchmark_effort(item["name"])
@@ -158,7 +166,7 @@ def benchmark(key, accounts, providers, available):
             supported = accounts.get(provider, {}).get("models", {}).get(model, [])
             if provider != "opencode" and (effort not in supported if effort else supported):
                 continue
-            rows.append(dict(option=dict(provider=provider, model=model, effort=effort),
+            rows.append(dict(option=dict(provider=provider, model=model, effort=effort), strategy=strategy.get(item["id"]),
                              intelligence=item["intelligence"], cost_per_task_usd=item["cost_per_task_usd"]))
     if not rows:
         raise ValueError("No supported effort matches")
@@ -239,6 +247,8 @@ def refresh(force=True, available=None):
             try:
                 cache["benchmark"] = benchmark(key, accounts, providers, available)
                 status["aa"] = "ok"
+                import autoselect
+                autoselect.first_run(cache)
             except (r.RecommendationError, ValueError, OSError, TypeError, KeyError, OverflowError):
                 status["aa"] = "unavailable"
         save()

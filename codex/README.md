@@ -1,23 +1,72 @@
-# Arch Advisor for Codex — 1.8.0
+# Arch Advisor for Codex — 1.9.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
 delegates implementation to two Codex CLI lanes and obtains a read-only second
-opinion from **Astra or Claude**.
+opinion from **Codex or Claude**.
 
 | Component | Factory model | Factory effort |
 |---|---|---|
 | Codex session | Your session choice | Your session choice |
-| Routine | `gpt-6.1-terra` | `high` |
-| Complex | `gpt-6.2-sol` | `high` |
-| Second opinion, Codex | `gpt-6.3-astra` | `medium` |
-| Second opinion, Claude | `opus` | `high` |
+| Routine | Automatic | Automatic |
+| Complex | Automatic | Automatic |
+| Second opinion, Codex | Automatic | Automatic |
+| Second opinion, Claude | Automatic | Automatic |
 
 The selected second-opinion provider initially is Codex. Both provider choices
 are saved separately, so switching to Claude and back preserves each model and
-effort. `opus` is a moving Claude alias; use a full model ID to pin a version.
-An Astra review has a fresh context but belongs to the same model family as the
+effort. Claude aliases such as `opus` move; use a full model ID to pin a version.
+A Codex review has a fresh context but belongs to the same model family as the
 coordinator. Claude provides a cross-provider review.
+
+## Automatic model choice
+
+No model IDs are fixed in the package. Lanes ship as `auto`:
+
+1. **First run.** The first session or lane call reads your account's model lists and
+   Artificial Analysis (AA), applies the rules below and stores the result in
+   `~/.local/state/arch-advisor/selection.json`. This takes a few seconds, uses no
+   inference and shows one notice. Claude Code and Codex share the choice.
+2. **Every day, in the background.** The same rules run on fresh data. When a model that
+   was not measured before wins a role, or a chosen model leaves your account, you get one
+   notice. Nothing changes until you run `adaptive.py models --update`.
+
+| Role | Runs on | Cheapest option at or above | Benchmark |
+|---|---|---|---|
+| Routine | Codex | P70 | AA Intelligence Index |
+| Complex | Codex | P75 | AA Intelligence Index |
+| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the implementers' models | AA Intelligence Index |
+
+Efforts `max` and above are never chosen or suggested. Every measured effort competes, so
+a better model at a low effort can beat a cheaper model at a high one. The free AA API has
+no coding score, so these rules use general quality as a stand-in; check the coding row of
+`recommend` when that matters.
+
+```sh
+python3 /path/to/plugin/scripts/adaptive.py models            # current choice and any suggestion
+python3 /path/to/plugin/scripts/adaptive.py models --update   # choose again from current data
+python3 /path/to/plugin/scripts/adaptive.py models --undo     # restore the previous choice
+```
+
+Saved user and project settings always win over the automatic choice. Without an AA key,
+automatic lanes use your Codex default model and say so. Run `recommend` in a terminal to
+add a key.
+
+The stored choice also has escalation and document roles, which only the Claude Code
+package uses.
+
+## Routing by task
+
+On each prompt, a local hook classifies the task by keywords and may add one line for the
+session, such as `code change → advisor.py run routine (model, effort)`. It costs no model
+call and stores nothing. The line comes after your prompt, so cached context stays valid.
+Questions, planning, commits and small edits get no line and stay in the session. It is
+advice: your instructions win. Set `ARCH_ADVISOR_ROUTING=0` to turn it off.
+
+A correction resumes the lane's Codex thread instead of starting again. The runner prints
+`CODEX_THREAD_ID`; pass it back with `--resume`. The thread keeps its own model and effort,
+because changing either discards its cache. Do not change your session's `/model` or
+`/effort` halfway for the same reason: start a new session for a new subject.
 
 ## Daily model updates
 
@@ -26,7 +75,8 @@ both clients. It reads CLI model lists without inference and fetches Artificial
 Analysis (AA) benchmarks when a key is available. The next hook can show a
 proposal ID. No prompt, project history or code goes to AA. Use
 `ARCH_ADVISOR_REFRESH=0` to disable background checks and benchmark notices.
-`ARCH_ADVISOR_TELEMETRY=0` also disables automatic collection.
+`ARCH_ADVISOR_TELEMETRY=0` disables automatic collection; model checks and
+model-choice notices continue.
 
 Run these from the project with the relevant installed package path.
 
@@ -105,17 +155,17 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.8.0 and the
+Use the `installedPath` returned at installation. For version 1.9.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.8.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.9.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 
 Run this in an interactive terminal. Use **↑/↓ and Enter** to select Routine,
 Complex or Second opinion, the provider (second opinion only), the model and
-default effort. `custom` accepts a future model ID without updating the plugin.
+default effort. `auto` uses the automatic choice. `custom` accepts a future model ID without updating the plugin.
 `inherit` omits the effort flag so that the chosen CLI applies its own default.
 Choose **Save and exit** to persist the selections. Cancel/Esc/Ctrl-C discards
 pending changes. Dumb terminals use numbered choices.
@@ -134,10 +184,10 @@ python3 "$ADVISOR_RUNNER" show --cd /absolute/path/to/project --json
 For exact noninteractive settings, with no inference:
 
 ```sh
-python3 "$ADVISOR_RUNNER" set routine --model gpt-6.1-terra --effort high
-python3 "$ADVISOR_RUNNER" set complex --model gpt-6.2-sol --effort high
+python3 "$ADVISOR_RUNNER" set routine --model auto --effort auto
+python3 "$ADVISOR_RUNNER" set complex --model YOUR-MODEL-ID --effort high
 python3 "$ADVISOR_RUNNER" set second-opinion --provider claude --model opus --effort high
-python3 "$ADVISOR_RUNNER" set second-opinion --provider codex --model gpt-6.3-astra --effort medium
+python3 "$ADVISOR_RUNNER" set second-opinion --provider codex --model auto --effort auto
 ```
 
 Omitted fields keep their saved values. Neither menu nor `set` changes the Codex
@@ -174,12 +224,13 @@ or `SSL_CERT_DIR` settings take priority; HTTPS verification remains enabled.
 All active subscriptions compete for every role on the same Pareto frontier:
 Codex only uses Codex candidates; Claude + Codex uses both; OpenCode Go joins when
 selected. Every role picks the **cheapest frontier model above its quality floor**:
-session P75, routine P50, complex/review P90, verification P75 by default. This adapts the idea from
+session P90, routine P70, complex P75, review P80, verification P75, escalation P90 by
+default. Efforts `max` and above are never suggested. This adapts the idea from
 [OpenRouter Pareto Router](https://openrouter.ai/docs/guides/routing/routers/pareto-router),
 without calling OpenRouter or importing its coding tiers. Override per invocation
 with `--min-percentile routine=40 --min-percentile complex=80` (0–100).
 
-The fifth role, `verifier`, runs tests, validates acceptance criteria and checks
+The last role, `verifier`, runs tests, validates acceptance criteria and checks
 regressions after implementation. It uses the same active-subscription Pareto
 selection; override with `--min-percentile verification=80`. It is separate from
 read-only review and currently marked for manual use: no dedicated executor is added.
@@ -204,6 +255,12 @@ subscription entitlement. Restrict to confirmed model IDs with `--available file
 for example `{"claude":["claude-haiku-5-5"],"codex":["gpt-6-luna"]}` for those
 two selected services. OpenCode means Go here, not arbitrary connected providers.
 
+The report also lists models.dev facts for each frontier model: list prices
+(input, cache read and output), long-context prices, context window, release date and
+documented efforts. Catalog models without an exact AA match are shown separately,
+newest first. These facts never affect the ranking. Missing values appear as `—`, and
+an AA effort that models.dev does not document is flagged.
+
 AA costs are **benchmark API costs, not your bill or Go allowance usage**. The
 score is the general Intelligence Index, not a coding-only score. Missing scores
 or costs are excluded; unmatched model IDs are reported, not guessed. Exact
@@ -218,6 +275,27 @@ labels the result as a snapshot. AA data must be a complete v2 single-page
 envelope; its read timestamp does not establish freshness. API failures never
 fall back to remembered rankings. All recommendation files are inside this
 package; the Claude package calls the same implementation through a thin entrypoint.
+
+### Best model by kind of work
+
+One index cannot describe every job, so the report also compares your models per kind of
+work. Each row has its own benchmark and its own P75 floor; compare scores within a row only.
+
+| Work | Benchmark | Cost used | Compares efforts |
+| --- | --- | --- | --- |
+| Coding | [Terminal-Bench 4.1](https://www.tbench.ai/) | Measured cost per trial | No |
+| Planning and general work | AA Intelligence Index | AA cost per task | Yes |
+| Strategy, finance, legal, healthcare, engineering, economics | AA capability indexes | AA Intelligence Index cost, as a proxy | Yes |
+
+Most coding results exist only at a model's highest effort: use that row to pick a model,
+not an effort. Claude and Codex models count only when run in Claude Code or Codex;
+OpenCode Go models use whichever CLI was tested, which is shown. AA's Engineering Index
+covers engineering disciplines, and only 15% of it measures coding.
+
+Role suggestions still use the general index, so check the coding row before choosing an
+implementer model. Coding results are read live from the public leaderboard page. If that
+page changes or is offline, the row is omitted with a note. Runs with `--catalog` skip it
+unless `--coding page.html` gives a saved copy.
 
 ## Preferences and overrides
 

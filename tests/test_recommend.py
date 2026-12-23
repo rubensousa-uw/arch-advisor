@@ -50,6 +50,19 @@ def dataset():
                  model("deepseek-new", 40, 1), model("gpt-no-cost", 99, None)])
 
 
+
+def run(name, score, total_cost, harness="Codex", lab="OpenAI", effort="max"):
+    return {"id": f"{name}-{effort}", "metadata": {"date": "2026-12-01", "reasoning_effort": effort, "model_display": {"label": name},
+            "model_org": {"label": lab}, "agent_display": {"label": harness}},
+            "metrics": {"accuracy": score, "n_trials": 330, "total_cost_usd": total_cost}}
+
+
+def leaderboard(rows, title="Terminal-Bench 4.1"):
+    payload = json.dumps({"leaderboard": {"title": title}, "rows": rows}, separators=(",", ":"))
+    # The site streams its data in arbitrary chunks.
+    return "".join(f"<script>self.__next_f.push({json.dumps([1, part])})</script>" for part in (payload[:40], payload[40:]))
+
+
 class RecommendationTests(unittest.TestCase):
     def test_macos_ca_fallback_preserves_explicit_and_existing_trust(self):
         paths = ssl.get_default_verify_paths()._replace(cafile=None, capath=None)
@@ -96,13 +109,20 @@ class RecommendationTests(unittest.TestCase):
             if providers == ["claude", "codex"]:
                 lanes = results[0]["lane_recommendations"]
                 self.assertEqual(lanes[1]["model"]["slug"], "gpt-smart")
-                self.assertEqual(lanes[0]["access"]["provider"], "claude")
-                self.assertIsNone(lanes[2]["model"])
-                self.assertFalse(lanes[2]["route_supported"])
+                self.assertEqual(lanes[2]["access"]["provider"], "claude")
+                self.assertIsNone(lanes[0]["model"])
+                self.assertFalse(lanes[0]["route_supported"])
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     recommend.print_report(results[0])
                 for label in ["| Component |", "implementer-routine", "implementer-complex", "second-opinion", "verifier", "Minimum quality", "No qualifying model"]:
                     self.assertIn(label, output.getvalue())
+
+    def test_cheaper_maximum_effort_never_wins_or_hides_the_next_option(self):
+        rows = [dict(id=name, name=name, intelligence=score, cost_per_task_usd=cost)
+                for name, score, cost in (("m (Max)", 60, 1), ("m (High)", 55, 2), ("m (Medium)", 50, 3))]
+        self.assertEqual([row["id"] for row in recommend.pareto(rows)], ["m (Max)"])
+        self.assertEqual(recommend.cheapest_above(rows, 50)["id"], "m (High)")
+        self.assertIsNone(recommend.cheapest_above(rows, 56))
 
     def test_opencode_can_win_all_lanes_without_a_native_route(self):
         entries, warnings = recommend.available_models(catalog(), ["claude", "codex", "opencode"])
@@ -130,10 +150,11 @@ class RecommendationTests(unittest.TestCase):
             # Explicit floors avoid pretending this pasted frontier is the full AA population.
             thresholds = {lane: {"min_percentile": p, "min_intelligence": score}
                           for lane, p, score in [("session", 75, 50), ("routine", 50, 35),
-                                                 ("complex", 90, 54), ("second-opinion", 90, 54), ("verification", 75, 50)]}
+                                                 ("complex", 90, 54), ("second-opinion", 90, 54), ("escalation", 90, 60),
+                                                 ("verification", 75, 50)]}
             lanes = recommend.lane_recommendations(recommend.pareto(rows), host, thresholds)
-            self.assertEqual([r["model"]["intelligence"] for r in lanes], [50.3, 38.2, 54.6, 54.6, 50.3])
-            self.assertEqual([r["model"]["cost_per_task_usd"] for r in lanes], [.5910, .1688, 1.2721, 1.2721, .5910])
+            self.assertEqual([r["model"]["intelligence"] for r in lanes], [50.3, 38.2, 54.6, 54.6, 61.8, 50.3])
+            self.assertEqual([r["model"]["cost_per_task_usd"] for r in lanes], [.5910, .1688, 1.2721, 1.2721, 9.0784, .5910])
 
     def test_frontier_filters_access_before_dominance(self):
         entries, warnings = recommend.available_models(catalog(), ["codex"])
@@ -145,13 +166,13 @@ class RecommendationTests(unittest.TestCase):
         result = recommend.report(dataset(), entries, warnings, "fixture")
         self.assertEqual([r["slug"] for r in result["frontier"]], ["deepseek-new", "gpt-smart", "claude-large"])
         self.assertEqual(result["recommendations"]["balanced"]["slug"], "gpt-smart")
-        self.assertEqual(result["unmatched"], [{"provider": "opencode", "model_id": "unknown-free"}])
+        self.assertEqual([(e["provider"], e["model_id"]) for e in result["unmatched"]], [("opencode", "unknown-free")])
 
     def test_quality_reference_is_global_and_independent_of_access_and_price(self):
         thresholds, count = recommend.quality_thresholds(dataset(), recommend.MIN_PERCENTILES)
         self.assertEqual(count, 7)
         self.assertEqual({k: v["min_intelligence"] for k, v in thresholds.items()},
-                         {"session": 55, "routine": 40, "complex": 99, "second-opinion": 99, "verification": 55})
+                         {"session": 99, "routine": 50, "complex": 55, "second-opinion": 55, "verification": 55, "escalation": 99})
         for providers in [["codex"], ["claude", "codex"], ["opencode"]]:
             entries, warnings = recommend.available_models(catalog(), providers)
             result = recommend.report(dataset(), entries, warnings, "fixture")
@@ -259,6 +280,112 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual([a["provider"] for a in rows[0]["access"]], ["claude", "opencode"])
 
+    def test_models_dev_facts_are_shown_without_changing_the_ranking(self):
+        plain, rich = catalog(), catalog()
+        fast = rich["openai"]["models"]["gpt-fast"]
+        fast.update(cost={"input": 2, "output": 10, "cache_read": 0.1,
+                          "tiers": [{"input": 4, "output": 15, "tier": {"type": "context", "size": 272000}}, "bad"]},
+                    limit={"context": 1050000, "output": 128000}, release_date="2026-11-17",
+                    reasoning_options=[{"type": "toggle"}, {"type": "effort", "values": ["high", "low", "invented"]}])
+        rich["opencode-go"]["models"]["unknown-free"].update(cost={"input": 0, "output": 0}, release_date="2026-12-01")
+        data = dataset()
+        data["data"][2]["name"] = "gpt-fast (Max)"
+        reports = [recommend.report(data, *recommend.available_models(c, ["codex", "opencode"]), "test") for c in (plain, rich)]
+        ranking = lambda r: [(row["id"], row["cost_per_task_usd"]) for row in r["frontier"]]
+        self.assertEqual(ranking(reports[0]), ranking(reports[1]))
+        facts = recommend.catalog_details(fast)
+        self.assertEqual(facts["efforts"], ["low", "high"])
+        self.assertIsNone(facts["usd_per_1m_tokens"]["cache_write"])
+        self.assertEqual([t["above_tokens"] for t in facts["long_context_usd_per_1m_tokens"]], [272000])
+        entries, warnings = recommend.available_models(rich, ["codex"])
+        value = recommend.report(data, entries, warnings, "test")
+        self.assertIn("models.dev does not list effort max for codex: gpt-fast.", value["warnings"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            recommend.print_report(value)
+            recommend.print_report(reports[1])
+        self.assertIn("| codex: gpt-fast | $2 / $0.1 / $10 | >272,000: $4 / — / $15 | 1,050,000 | 2026-11-17 | low, high |", output.getvalue())
+        self.assertIn("opencode: unknown-free | $0 / — / $0 | released 2026-12-01", output.getvalue())
+
+    def test_coding_runs_rank_separately_by_own_cost_and_harness(self):
+        cat = catalog()
+        cat["opencode-go"]["models"]["deepseek-new-fast"] = dict(cat["opencode-go"]["models"]["deepseek-new"],
+            name="deepseek-new fast", canonical_model_id="deepseek/deepseek-new")
+        runs = recommend.parse_coding_runs(leaderboard([
+            run("GPT Smart", 60, 330), run("GPT Fast", 50, 660), run("Large", 70, 3300, "Claude Code", "Anthropic"),
+            run("GPT Old", 99, 1, "Other CLI"), run("DeepSeek New", 40, 33, "Claude Code", "DeepSeek"), run("Unlisted", 10, 5),
+            run("Small", 65, 0, "Claude Code", "Anthropic")]))
+        entries, warnings = recommend.available_models(cat, ["claude", "codex", "opencode"])
+        plain = recommend.report(dataset(), entries, warnings, "test")
+        value = recommend.report(dataset(), entries, warnings, "test", runs=runs, coding_source="snapshot")
+        self.assertEqual(plain["lane_recommendations"], value["lane_recommendations"])
+        self.assertNotIn("coding", [task["task"] for task in plain["task_recommendations"]])
+        coding = value["task_recommendations"][0]
+        # Another CLI's run, an unreported cost and a Fast variant at another price are all left out.
+        self.assertEqual({(a["model_id"], round(row["cost_per_task_usd"], 2)) for row in coding["results"] for a in row["access"]},
+                         {("gpt-smart", 1), ("gpt-fast", 2), ("claude-large", 10), ("deepseek-new", .1)})
+        self.assertEqual((coding["min_score"], coding["effort_compared"]), (70, False))
+        self.assertEqual(coding["good_value"]["name"], "Large (Max)")
+        # Only models leading in general or coding are listed; with Codex alone, that includes gpt-fast.
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            recommend.print_report(value)
+        self.assertNotIn("| GPT Fast (Max)", output.getvalue())
+        codex = recommend.report(dataset(), *recommend.available_models(cat, ["codex"]), "test", runs=runs, coding_source="snapshot")
+        with contextlib.redirect_stdout(output):
+            recommend.print_report(codex)
+        self.assertIn("| GPT Fast (Max) | codex: gpt-fast | 50% | $2.00 | Codex | 2026-12-01 | GPT Smart (Max) |", output.getvalue())
+        self.assertIn("as tested only", output.getvalue())
+
+    def test_each_task_uses_its_own_index_floor_and_names_missing_scores(self):
+        data, legal = dataset(), "artificial_analysis_legal_index"
+        for row, score in zip(data["data"], [90, None, 10, 20, 30, 40, 50]):
+            row["evaluations"][legal] = score
+        entries, warnings = recommend.available_models(catalog(), ["claude", "codex"])
+        tasks = {t["task"]: t for t in recommend.report(data, entries, warnings, "test")["task_recommendations"]}
+        self.assertEqual(set(tasks), {"general", "legal"})
+        self.assertEqual((tasks["legal"]["min_score"], tasks["legal"]["good_value"]["slug"]), (50, "claude-small"))
+        self.assertEqual((tasks["general"]["min_score"], tasks["general"]["good_value"]["slug"]), (55, "claude-large"))
+        self.assertEqual(tasks["legal"]["unscored"], ["claude-large"])
+        self.assertIn("proxy", tasks["legal"]["cost_basis"])
+
+    def test_changed_leaderboard_page_is_rejected(self):
+        good = run("GPT Smart", 60, 330)
+        broken = [leaderboard([]), leaderboard([good, good]), leaderboard([good], title="Terminal-Bench 5.0"), "<html></html>",
+                  leaderboard([run("GPT Smart", 101, 1)]), leaderboard([run("GPT Smart", True, 1)]),
+                  leaderboard([run("bad\x1b[31m", 60, 1)]), leaderboard([{"id": "x"}]), leaderboard([None])]
+        for index, page_text in enumerate(broken):
+            with self.subTest(index=index), self.assertRaises(recommend.RecommendationError):
+                recommend.parse_coding_runs(page_text)
+
+    def test_coding_outage_keeps_the_report_and_offline_mode_stays_offline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data, cat, coding = (Path(directory) / name for name in ("aa.json", "catalog.json", "coding.html"))
+            data.write_text(json.dumps(dataset()))
+            cat.write_text(json.dumps(catalog()))
+            coding.write_text(leaderboard([run("GPT Smart", 60, 330)]))
+            command = ["--providers", "codex", "--data", str(data), "--catalog", str(cat), "--json"]
+            for args, calls, ranked in ((command[:4] + ["--json"], 1, False), (command, 0, False),
+                                        (command + ["--coding", str(coding)], 0, True)):
+                output = io.StringIO()
+                with self.subTest(args=args), patch.object(recommend, "fetch_json", return_value=catalog()), \
+                     patch.object(recommend, "fetch_text", side_effect=recommend.RecommendationError("offline")) as fetched, \
+                     contextlib.redirect_stdout(output):
+                    self.assertEqual(recommend.main(args), 0)
+                value = json.loads(output.getvalue())
+                self.assertEqual(fetched.call_count, calls)
+                self.assertEqual(value["task_recommendations"][0]["task"] == "coding", ranked)
+                self.assertEqual(any("Coding comparison unavailable" in w for w in value["warnings"]), bool(calls))
+
+    def test_invalid_models_dev_facts_stay_unknown(self):
+        bad = {"cost": {"input": -1, "output": True, "cache_read": "1", "tiers": {}}, "limit": {"context": True},
+               "release_date": "2026-12-01\x1b[31m", "reasoning_options": [None, {"type": "effort", "values": None}]}
+        for model_facts in (bad, {}, {"cost": None, "limit": [], "reasoning_options": "high"}):
+            facts = recommend.catalog_details(model_facts)
+            self.assertEqual(set(facts["usd_per_1m_tokens"].values()), {None})
+            self.assertEqual(facts["long_context_usd_per_1m_tokens"], [])
+            self.assertEqual([facts[k] for k in ("context_tokens", "output_tokens", "release_date", "efforts")], [None] * 4)
+
     def test_available_allowlist_is_strict(self):
         for bad in [[], {"unknown": []}, {"codex": "gpt-smart"}, {"codex": ["typo"]}, {}]:
             with self.assertRaises(recommend.RecommendationError):
@@ -329,7 +456,7 @@ class RecommendationTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 value = json.loads(result.stdout)
                 self.assertEqual(value["host"], "claude" if command[1] == str(ROOT / "scripts/recommend.py") else "codex")
-                self.assertEqual(len(value["lane_recommendations"]), 5)
+                self.assertEqual(len(value["lane_recommendations"]), 6)
                 self.assertEqual(value["lane_recommendations"][2]["min_percentile"], 60)
                 self.assertEqual(value["lane_recommendations"][2]["model"]["slug"], "gpt-smart")
                 self.assertEqual(value["lane_recommendations"][-1]["min_percentile"], 60)
@@ -424,6 +551,7 @@ class RecommendationTests(unittest.TestCase):
                   patch("builtins.input", side_effect=["s", "s", "n"]),
                   patch.object(recommend.getpass, "getpass", return_value="private-aa-key"),
                   patch.object(recommend, "fetch_json", side_effect=[dataset(), catalog()]) as fetch,
+                  patch.object(recommend, "fetch_text", return_value="") as coding,
                   contextlib.redirect_stdout(io.StringIO()) as output):
                 # redirect_stdout replaces the TTY; patch it inside this context.
                 with patch.object(sys.stdout, "isatty", return_value=True):
@@ -432,6 +560,8 @@ class RecommendationTests(unittest.TestCase):
             self.assertNotIn("private-aa-key", target.read_text() + output.getvalue())
             self.assertEqual(fetch.call_args_list[0].args, (recommend.AA_URL + "?page=1", "private-aa-key"))
             self.assertEqual(fetch.call_args_list[1].args, (recommend.CATALOG_URL,))
+            # The AA key never reaches models.dev or Terminal-Bench.
+            coding.assert_called_once_with(recommend.CODING_URL)
             self.assertEqual([c.args for c in store.call_args_list], [(), ("private-aa-key",)])
 
     def test_snapshot_rejects_partial_data_duplicate_ids_and_terminal_controls(self):

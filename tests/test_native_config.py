@@ -23,6 +23,7 @@ class NativeConfigTests(unittest.TestCase):
         self.user_lane = self.user / 'arch-advisor/lanes.json'
         self.data = json.loads((ROOT / 'config/lanes.json').read_text())
         self.env = os.environ.copy()
+        self.env['ARCH_ADVISOR_REFRESH'] = '0'
         self.env["ARCH_ADVISOR_STATE_DIR"] = str(self.base / "adaptive-state")
         self.env.pop('ARCH_ADVISOR_CONFIG', None)
         self.env['CLAUDE_CONFIG_DIR'] = str(self.user)
@@ -106,7 +107,7 @@ print('OK')
     def test_invalid_custom_or_saved_options_fail_before_codex(self):
         for values in ({'routine_model': 'custom'},
                        {'routine_model': 'custom', 'routine_custom_model': '$(touch secret)'},
-                       {'routine_model': 'unknown-choice'}, {'routine_effort': 'bogus'},
+                       {'routine_model': 'not an id'}, {'routine_effort': 'bogus'},
                        {'routine_model': None}):
             with self.subTest(values=values):
                 self.options(values)
@@ -181,9 +182,7 @@ print('OK')
         listing = subprocess.run(command, cwd=self.workspace, env=self.env, text=True, capture_output=True)
         self.assertEqual(listing.returncode, 0, listing.stderr)
         choices = json.loads(listing.stdout)['choices']
-        self.assertEqual(set(choices), {'routine_model', 'routine_effort', 'complex_model', 'complex_effort',
-                                        'second_opinion_model', 'second_opinion_effort'})
-        self.assertIn('custom', choices['routine_model'])
+        self.assertEqual(set(choices), {'routine_effort', 'complex_effort', 'second_opinion_effort'})
         selected = {'routine_model': 'gpt-6-astra', 'routine_effort': 'high'}
         saved = subprocess.run(command + ['--values-stdin'], cwd=self.workspace, env=self.env,
                                input=json.dumps(selected), text=True, capture_output=True)

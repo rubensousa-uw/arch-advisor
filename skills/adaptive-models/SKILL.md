@@ -1,12 +1,15 @@
 ---
 name: adaptive-models
-description: Compare locally measured model usage and verified outcomes, show personal Pareto suggestions for active subscriptions, and accept or reject project model changes. Use when the user asks to learn from their usage, inspect evidence or manage auto-adjust.
+description: Compare locally measured model usage and verified outcomes, show personal Pareto suggestions for active subscriptions, and accept or reject model changes, including newer models suggested for the automatic lanes. Use when the user asks to learn from their usage, inspect evidence, update the lane models or manage auto-adjust.
 ---
 
 Use `python3 ../../scripts/adaptive.py --cd PROJECT report` (resolve the path
 from this skill) for cached account-aware comparisons. Inspect `evaluations.new`,
 `evaluations.roles`, category `evaluation` and refresh status. Use `catalog` for
 model-specific effort lists and `refresh` for an explicit update without inference.
+Use `models` for the automatic lane choice, shared by every project, and its `suggested`
+changes. Show each role's old and new model, effort, score and cost. Run `models --update`
+only when the user accepts, and `models --undo` to go back. Never edit `selection.json`.
 Give verified local recommendations priority. Label AA-only proposals as trials,
 include the ID, route, sample counts and unknown local gains. Only an explicit
 decision authorizes `accept ID` or `reject ID` through the same helper.
