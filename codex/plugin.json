@@ -1,7 +1,7 @@
 {
   "name": "arch-advisor",
-  "version": "1.8.0",
-  "description": "Codex coordination with configurable routine and complex implementation lanes and a read-only Astra or Claude second opinion.",
+  "version": "1.9.0",
+  "description": "Codex coordination with configurable routine and complex implementation lanes and a read-only Codex or Claude second opinion.",
   "author": {"name": "Ruben Sousa", "url": "https://github.com/rubensousa-uw"},
   "repository": "https://github.com/rubensousa-uw/arch-advisor",
   "license": "MIT",
@@ -10,7 +10,7 @@
       "hooks": "./hooks/hooks.json",
       "interface": {
         "displayName": "Arch Advisor for Codex",
-        "shortDescription": "Configurable implementation lanes and an Astra or Claude second opinion.",
+        "shortDescription": "Configurable implementation lanes and a Codex or Claude second opinion.",
         "developerName": "Ruben Sousa",
         "category": "Productivity",
         "capabilities": ["Read", "Write"],

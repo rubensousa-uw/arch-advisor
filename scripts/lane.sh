@@ -61,7 +61,7 @@ case "$cmd" in
     printf 'lanes.json: %s\n\n' "$CONFIG"
     data=$(effective_config) || { rc=$?; exit "$rc"; }
     printf '%s\n' "$data" | jq -r '.lanes | to_entries[] |
-      "  \(if .key == "2nd-advisor" then "second-opinion (alias: 2nd-advisor)" else .key end)\n    agent:   \(if .key == "2nd-advisor" then "second-opinion" else .value.agent end)\n    model:   \(.value.model)\n    native settings: \(.value._native_options_source // "<none; lane configuration applies>")\n    default effort: \(.value.default_effort // "<codex default>")\n    efforts: \(if .value.efforts == null then "(not declared — configured/requested effort is refused)" else (.value.efforts | join(", ")) end)\n    timeout: \(.value.timeout_seconds)s\n"'
+      "  \(if .key == "2nd-advisor" then "second-opinion (alias: 2nd-advisor)" else .key end)\n    agent:   \(if .key == "2nd-advisor" then "second-opinion" else .value.agent end)\n    model:   \(.value.model // "<codex default: no automatic choice yet>")\(if .value._automatic then " (automatic)" else "" end)\n    native settings: \(.value._native_options_source // "<none; lane configuration applies>")\n    default effort: \(.value.default_effort // "<codex default>")\n    efforts: \(if .value.efforts == null then "(not declared — configured/requested effort is refused)" else (.value.efforts | join(", ")) end)\n    timeout: \(.value.timeout_seconds)s\n"'
     ;;
 
   resolve)
@@ -75,7 +75,7 @@ case "$cmd" in
       def q: tostring | @sh;
       .lanes[$l] |
       "LANE_NAME=" + ($l | q),
-      "LANE_MODEL=" + (.model | q),
+      "LANE_MODEL=" + ((.model // "") | q),
       "LANE_TIMEOUT=" + (.timeout_seconds | q),
       "LANE_DEFAULT_EFFORT=" + ((.default_effort // "") | q),
       "LANE_EFFORTS=" + ((if .efforts == null then "" else (.efforts | join(" ")) end) | q),

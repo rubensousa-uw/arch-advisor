@@ -11,6 +11,10 @@ import time
 
 LEGACY = ("low", "medium", "high", "xhigh", "max")
 EFFORTS = ("none", "minimal", *LEGACY, "ultra", "persistent")
+# Never proposed automatically: these efforts multiply token use for small gains.
+HEAVY = ("max", "ultra", "persistent")
+# Quality floor per role, as a percentile of every measured option.
+FLOORS = {"session": 90, "routine": 70, "complex": 75, "second-opinion": 80, "verification": 75, "escalation": 90}
 DAY = 86400
 
 
@@ -122,14 +126,21 @@ def check(provider, model, effort, cache=None):
         raise ValueError("Invalid model or unsupported effort. Refresh the catalog or inherit the client default.")
 
 
+def outdated(cache):
+    """True when the stored benchmark was cut with floors from another version of this package."""
+    thresholds = cache.get("benchmark", {}).get("thresholds", {})
+    return cache.get("status", {}).get("aa") == "ok" and any(
+        thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items())
+
+
 def due(cache):
-    return not 0 <= time.time() - cache.get("attempt", 0) < DAY
+    return not 0 <= time.time() - cache.get("attempt", 0) < DAY or outdated(cache)
 
 
-def schedule():
-    if os.getenv("ARCH_ADVISOR_REFRESH") == "0" or not due(read()):
+def schedule(now=False):
+    if os.getenv("ARCH_ADVISOR_REFRESH") == "0" or not now and not due(read()):
         return
-    subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve())], stdin=subprocess.DEVNULL,
+    subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), *(["--now"] if now else [])], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                      cwd=Path(__file__).resolve().parent)
 
@@ -150,6 +161,12 @@ def benchmark(key, accounts, providers, available):
     candidates, _, _ = r.candidates(data["data"], entries)
     if not candidates:
         raise ValueError("No benchmark matches")
+    # Written work is judged on its own index; its floor is optional because AA may not publish it.
+    strategy = {item["id"]: item["intelligence"] for item in r.candidates(data["data"], entries, r.STRATEGY_INDEX)[0]}
+    try:
+        thresholds.update(r.quality_thresholds(data, {"documents": r.TASK_PERCENTILE}, r.STRATEGY_INDEX)[0])
+    except r.RecommendationError:
+        pass
     rows = []
     for item in candidates:
         effort = r.benchmark_effort(item["name"])
@@ -158,7 +175,7 @@ def benchmark(key, accounts, providers, available):
             supported = accounts.get(provider, {}).get("models", {}).get(model, [])
             if provider != "opencode" and (effort not in supported if effort else supported):
                 continue
-            rows.append(dict(option=dict(provider=provider, model=model, effort=effort),
+            rows.append(dict(option=dict(provider=provider, model=model, effort=effort), strategy=strategy.get(item["id"]),
                              intelligence=item["intelligence"], cost_per_task_usd=item["cost_per_task_usd"]))
     if not rows:
         raise ValueError("No supported effort matches")
@@ -184,7 +201,9 @@ def refresh(force=True, available=None):
     try:
         try:
             lock.execute("BEGIN EXCLUSIVE")
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error):
+                raise
             return dict(read(), refresh_status="busy")
         cache = read()
         if not force and not due(cache):
@@ -239,6 +258,8 @@ def refresh(force=True, available=None):
             try:
                 cache["benchmark"] = benchmark(key, accounts, providers, available)
                 status["aa"] = "ok"
+                import autoselect
+                autoselect.first_run(cache)
             except (r.RecommendationError, ValueError, OSError, TypeError, KeyError, OverflowError):
                 status["aa"] = "unavailable"
         save()
@@ -278,4 +299,7 @@ def eligible(cache):
 
 
 if __name__ == "__main__":
-    refresh(force=False)
+    if "--now" in sys.argv:
+        refresh(available=read().get("available"))
+    else:
+        refresh(force=False)

@@ -1,6 +1,6 @@
 {
   "name": "arch-advisor",
-  "version": "6.11.0",
+  "version": "6.12.0",
   "description": "Native model and effort settings in Claude Code /config for routine, complex and second-opinion Codex lanes. Your Claude session model stays under /model.",
   "author": {
     "name": "Ruben Sousa",
@@ -22,29 +22,19 @@
     "routine_model": {
       "type": "string",
       "title": "Routine — modelo",
-      "description": "default mantém o modelo anterior ou de fábrica. custom usa o campo ID personalizado. Overrides de projeto ou ARCH_ADVISOR_CONFIG têm prioridade.",
-      "options": [
-        "default",
-        "gpt-6.1-terra",
-        "gpt-6.2-sol",
-        "gpt-6.3-astra",
-        "gpt-6-luna",
-        "gpt-6.1-sol",
-        "gpt-6-astra",
-        "custom"
-      ],
+      "description": "default usa o modelo escolhido na primeira corrida com os modelos da sua conta e o Artificial Analysis. Escreva um ID para fixar outro modelo. Overrides de projeto ou ARCH_ADVISOR_CONFIG têm prioridade.",
       "default": "default"
     },
     "routine_custom_model": {
       "type": "string",
       "title": "Routine — ID personalizado",
-      "description": "Usado apenas quando o modelo é custom. Aceita IDs futuros sem atualizar o plugin.",
+      "description": "Usado apenas quando o modelo é custom. Pode também escrever o ID diretamente no campo anterior.",
       "default": ""
     },
     "routine_effort": {
       "type": "string",
       "title": "Routine — effort por defeito",
-      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
+      "description": "default usa o effort escolhido com o modelo; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
       "options": [
         "default",
         "inherit",
@@ -63,29 +53,19 @@
     "complex_model": {
       "type": "string",
       "title": "Complex — modelo",
-      "description": "default mantém o modelo anterior ou de fábrica. custom usa o campo ID personalizado. Overrides de projeto ou ARCH_ADVISOR_CONFIG têm prioridade.",
-      "options": [
-        "default",
-        "gpt-6.1-terra",
-        "gpt-6.2-sol",
-        "gpt-6.3-astra",
-        "gpt-6-luna",
-        "gpt-6.1-sol",
-        "gpt-6-astra",
-        "custom"
-      ],
+      "description": "default usa o modelo escolhido na primeira corrida com os modelos da sua conta e o Artificial Analysis. Escreva um ID para fixar outro modelo. Overrides de projeto ou ARCH_ADVISOR_CONFIG têm prioridade.",
       "default": "default"
     },
     "complex_custom_model": {
       "type": "string",
       "title": "Complex — ID personalizado",
-      "description": "Usado apenas quando o modelo é custom. Aceita IDs futuros sem atualizar o plugin.",
+      "description": "Usado apenas quando o modelo é custom. Pode também escrever o ID diretamente no campo anterior.",
       "default": ""
     },
     "complex_effort": {
       "type": "string",
       "title": "Complex — effort por defeito",
-      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
+      "description": "default usa o effort escolhido com o modelo; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
       "options": [
         "default",
         "inherit",
@@ -104,29 +84,19 @@
     "second_opinion_model": {
       "type": "string",
       "title": "Second opinion — modelo",
-      "description": "default mantém o modelo anterior ou de fábrica. custom usa o campo ID personalizado. Overrides de projeto ou ARCH_ADVISOR_CONFIG têm prioridade.",
-      "options": [
-        "default",
-        "gpt-6.1-terra",
-        "gpt-6.2-sol",
-        "gpt-6.3-astra",
-        "gpt-6-luna",
-        "gpt-6.1-sol",
-        "gpt-6-astra",
-        "custom"
-      ],
+      "description": "default usa o modelo escolhido na primeira corrida com os modelos da sua conta e o Artificial Analysis. Escreva um ID para fixar outro modelo. Overrides de projeto ou ARCH_ADVISOR_CONFIG têm prioridade.",
       "default": "default"
     },
     "second_opinion_custom_model": {
       "type": "string",
       "title": "Second opinion — ID personalizado",
-      "description": "Usado apenas quando o modelo é custom. Aceita IDs futuros sem atualizar o plugin.",
+      "description": "Usado apenas quando o modelo é custom. Pode também escrever o ID diretamente no campo anterior.",
       "default": ""
     },
     "second_opinion_effort": {
       "type": "string",
       "title": "Second opinion — effort por defeito",
-      "description": "default mantém o effort anterior; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
+      "description": "default usa o effort escolhido com o modelo; inherit usa o default global do Codex. REASONING tem prioridade. Consulte o catálogo para ver os níveis suportados pelo modelo.",
       "options": [
         "default",
         "inherit",

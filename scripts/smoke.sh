@@ -55,10 +55,10 @@ for lane in $LANES; do
     cat "$scratch/log"
   elif [ -f "$scratch/final" ] && [ "$(cat "$scratch/final")" = OK ]; then
     sed -n '/^WARN: no timeout binary;/p' "$scratch/log" >&2
-    printf '%s ok %s effort=%s\n' "$lane" "$LANE_MODEL" "${e:-<codex default>}"
+    printf '%s ok %s effort=%s\n' "$lane" "${LANE_MODEL:-Codex default}" "${e:-<codex default>}"
   else
     sed -n '/^WARN: no timeout binary;/p' "$scratch/log" >&2
-    printf '%s FAIL no exact OK final message from %s\n' "$lane" "$LANE_MODEL"; rc=1
+    printf '%s FAIL no exact OK final message from %s\n' "$lane" "${LANE_MODEL:-Codex default}"; rc=1
   fi
 done
 exit "$rc"

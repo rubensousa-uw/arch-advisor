@@ -23,6 +23,7 @@ class NativeConfigTests(unittest.TestCase):
         self.user_lane = self.user / 'arch-advisor/lanes.json'
         self.data = json.loads((ROOT / 'config/lanes.json').read_text())
         self.env = os.environ.copy()
+        self.env['ARCH_ADVISOR_REFRESH'] = '0'
         self.env["ARCH_ADVISOR_STATE_DIR"] = str(self.base / "adaptive-state")
         self.env.pop('ARCH_ADVISOR_CONFIG', None)
         self.env['CLAUDE_CONFIG_DIR'] = str(self.user)
@@ -106,7 +107,7 @@ print('OK')
     def test_invalid_custom_or_saved_options_fail_before_codex(self):
         for values in ({'routine_model': 'custom'},
                        {'routine_model': 'custom', 'routine_custom_model': '$(touch secret)'},
-                       {'routine_model': 'unknown-choice'}, {'routine_effort': 'bogus'},
+                       {'routine_model': 'not an id'}, {'routine_effort': 'bogus'},
                        {'routine_model': None}):
             with self.subTest(values=values):
                 self.options(values)
@@ -181,9 +182,7 @@ print('OK')
         listing = subprocess.run(command, cwd=self.workspace, env=self.env, text=True, capture_output=True)
         self.assertEqual(listing.returncode, 0, listing.stderr)
         choices = json.loads(listing.stdout)['choices']
-        self.assertEqual(set(choices), {'routine_model', 'routine_effort', 'complex_model', 'complex_effort',
-                                        'second_opinion_model', 'second_opinion_effort'})
-        self.assertIn('custom', choices['routine_model'])
+        self.assertEqual(set(choices), {'routine_effort', 'complex_effort', 'second_opinion_effort'})
         selected = {'routine_model': 'gpt-6-astra', 'routine_effort': 'high'}
         saved = subprocess.run(command + ['--values-stdin'], cwd=self.workspace, env=self.env,
                                input=json.dumps(selected), text=True, capture_output=True)
@@ -198,6 +197,30 @@ print('OK')
         call = json.loads(self.record.read_text())
         self.assertIn('gpt-6-astra', call)
         self.assertIn('model_reasoning_effort=medium', call)
+
+
+    def test_first_choice_is_attempted_only_for_the_lane_that_needs_it(self):
+        # An invalid access profile stops a refresh before any network call, but leaves catalog.json behind.
+        profile = self.base / 'xdg/arch-advisor/recommendations.json'
+        profile.parent.mkdir(parents=True)
+        profile.write_text('{"providers": []}')
+        self.env.update(ARCH_ADVISOR_REFRESH='1', ARTIFICIAL_ANALYSIS_API_KEY='k', XDG_CONFIG_HOME=str(profile.parents[1]))
+        self.data['lanes']['routine'].update(model='pinned', default_effort='high')
+        self.data['lanes']['2nd-advisor'].update(model='pinned', default_effort='high')
+        self.legacy()
+        catalog = Path(self.env['ARCH_ADVISOR_STATE_DIR']) / 'catalog.json'
+        for attempted, script, *args in (
+                (False, 'lane.sh', 'resolve', 'routine'), (False, 'lane.sh', 'resolve', '2nd-advisor'),
+                (False, 'lane.sh', 'resolve', 'second-opinion'), (True, 'lane.sh', 'resolve', 'complex'),
+                (False, 'run-lane.sh', 'complex', '--dry-run'), (False, 'run-lane.sh', 'complex', '--dry-run', '--effort', 'high'),
+                (True, 'run-lane.sh', 'complex')):
+            with self.subTest(script=script, args=args):
+                catalog.unlink(missing_ok=True)
+                if script == 'run-lane.sh':
+                    args += ['--cd', str(self.workspace), '--sandbox', 'read-only']
+                result = self.command(script, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(catalog.exists(), attempted)
 
 
 if __name__ == '__main__':

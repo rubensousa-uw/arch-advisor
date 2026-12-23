@@ -1,6 +1,6 @@
 ---
 name: second-opinion
-description: Obtain the configured read-only second opinion from GPT-6.3 Astra through Codex CLI or Claude through Claude Code CLI. Use when the user requests an arch-advisor second opinion or the arch-advisor workflow requires its final review.
+description: Obtain the configured read-only second opinion from Codex through Codex CLI or Claude through Claude Code CLI. Use when the user requests an arch-advisor second opinion or the arch-advisor workflow requires its final review.
 ---
 
 # Second opinion
@@ -32,7 +32,7 @@ when needed because Claude cannot execute verification commands itself.
 Show the executed command, provider, configured model, effort, exit code and
 the original report and verdict. Distinguish configured model IDs from model
 identity reported by the provider; an alias such as opus is not a pinned model.
-Check actionable file:line references yourself. Astra is a fresh review context,
+Check actionable file:line references yourself. A Codex reviewer is a fresh review context,
 but is still the same model family as Codex; only Claude is cross-provider.
 
 Report unavailable, timeout, refused or provider-error results as such. No

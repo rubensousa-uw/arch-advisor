@@ -21,7 +21,9 @@ class SecondAdvisorTests(unittest.TestCase):
         self.bin.mkdir()
         self.record = self.base / "invocation.json"
         self.config = self.base / "lanes.json"
-        self.config.write_text((ROOT / "config/lanes.json").read_text())
+        config = json.loads((ROOT / "config/lanes.json").read_text())
+        config["lanes"]["2nd-advisor"].update(model="reviewer-model", default_effort=None)
+        self.config.write_text(json.dumps(config))
         mock = self.bin / "codex"
         mock.write_text("""#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -41,7 +43,7 @@ if mode != 'empty':
         timer.write_text('#!/bin/sh\nshift\nexec "$@"\n')
         timer.chmod(0o755)
         self.env = os.environ.copy()
-        self.env["ARCH_ADVISOR_STATE_DIR"] = str(self.base / "adaptive-state")
+        self.env.update(ARCH_ADVISOR_STATE_DIR=str(self.base / "adaptive-state"), ARCH_ADVISOR_REFRESH="0")
         self.env.update(
             PATH=str(self.bin) + os.pathsep + self.env.get("PATH", ""),
             ARCH_ADVISOR_CONFIG=str(self.config),
@@ -59,7 +61,7 @@ if mode != 'empty':
     def invocation(self):
         return json.loads(self.record.read_text())
 
-    def test_success_uses_astra_read_only_and_preserves_prompt(self):
+    def test_success_uses_configured_model_read_only_and_preserves_prompt(self):
         question = "Review `literal` $(never execute) and quoted 'paths'."
         before = list(self.workspace.iterdir())
         result = self.run_helper("--effort", "high", question=question)
@@ -67,7 +69,7 @@ if mode != 'empty':
         self.assertIn("STATUS: complete", result.stdout)
         call = self.invocation()
         args = call["args"]
-        self.assertEqual(args[args.index("--model") + 1], "gpt-6.3-astra")
+        self.assertEqual(args[args.index("--model") + 1], "reviewer-model")
         self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
         self.assertIn('approval_policy="never"', args)
         self.assertIn("model_reasoning_effort=high", args)

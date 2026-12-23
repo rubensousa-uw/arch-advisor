@@ -32,10 +32,11 @@ python3 <helper> --providers claude codex --json
 
 Present the returned `lane_recommendations` as a table: component, role, model
 with AA effort, provider/model ID, invocation and routing guidance. All active
-subscriptions compete for EVERY role on the same filtered Pareto frontier. Never
-restrict a role to a fixed provider. EVERY role picks the cheapest frontier model
-meeting its minimum general-intelligence percentile: session P75, routine P50,
-complex/review P90 and verification/tests P75 by default. Use `--min-percentile ROLE=0..100` to override a
+subscriptions compete for EVERY role. Never
+restrict a role to a fixed provider. EVERY role picks the cheapest model
+meeting its minimum general-intelligence percentile: session P90, routine P70,
+complex P75, review P80, verification/tests P75 and escalation P90 by default. Efforts `max`
+and above are shown but never suggested; never present one as the best choice. Use `--min-percentile ROLE=0..100` to override a
 floor explicitly; repeat for several roles. These are advisor defaults, not
 OpenRouter tiers or official AA coding percentiles. They use nearest-rank
 percentiles across all valid AA Intelligence Index entries (including effort
@@ -58,6 +59,18 @@ Public catalogs do not prove account entitlement. If the user supplies their
 available model IDs, put a provider-to-ID-list mapping in a temporary JSON file
 and pass `--available <file>` to restrict candidates. Keep the file to model IDs,
 never credentials. No model invocation is needed to make recommendations.
+
+Each `access` and `unmatched` entry carries `catalog` facts from models.dev: list
+prices per 1M tokens, long-context tiers, context window, release date and efforts.
+Show them as supporting data with `catalog_source`; they never change the ranking.
+Null means unknown, not free. Mention recent unmatched models as unbenchmarked.
+
+`task_recommendations` compares models per kind of work. Ask what the user mainly does,
+then lead with that row. Never compare scores across rows. The coding row picks a model,
+not an effort (`effort_compared` is false): say which effort and harness were tested. For
+the other AA indexes the cost is a proxy, and `unscored` names leading variants with no
+score. If the coding row is missing, say so. When it disagrees with a role suggestion for
+an implementer, show both.
 
 AA API costs are benchmark reference costs, not the user's subscription bill,
 Go quota consumption or an estimate of remaining usage. The general Intelligence

@@ -5,7 +5,9 @@ import copy
 import json
 import os
 from pathlib import Path
+import autoselect
 import catalog
+from autoselect import AUTO
 from catalog import EFFORTS
 import select
 import shlex
@@ -17,10 +19,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = ROOT / "config/defaults.json"
 LANES = ("routine", "complex", "second-opinion")
-MODELS = {
-    "codex": ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"),
-    "claude": ("opus", "sonnet", "haiku"),
-}
 
 
 class ConfigError(ValueError):
@@ -70,8 +68,8 @@ def validate(config):
             if not catalog.valid_id(model):
                 raise ConfigError(f"{name}: invalid model ID (use an ID or alias, without spaces)")
             effort = selection["effort"]
-            if effort is not None and effort not in EFFORTS:
-                raise ConfigError(f"{name}: effort must be null or one of {', '.join(EFFORTS)}")
+            if effort not in (None, AUTO, *EFFORTS):
+                raise ConfigError(f"{name}: effort must be null, auto or one of {', '.join(EFFORTS)}")
     return config
 
 
@@ -108,6 +106,10 @@ def effective(workspace, context=None):
     for path in paths:
         config = project_config(config, read_json(path), context or os.environ.get("ARCH_ADVISOR_TASK_CLASS", "general"))
         sources.append(str(path))
+    for name, lane in config["lanes"].items():
+        choices = {"-claude": lane["claude"], "": lane["codex"]} if name == "second-opinion" else {"": lane}
+        for suffix, choice in choices.items():
+            choice["model"], choice["effort"] = autoselect.resolve(name + suffix, choice["model"], choice["effort"])
     return config, sources
 
 
@@ -146,11 +148,11 @@ def show(config, sources, as_json=False):
         print(f"  {source}")
     for name in LANES:
         provider, model, effort, timeout = selection(config, name)
-        print(f"{name}: {provider} / {model} / effort={effort or 'inherit'} / timeout={timeout}s")
+        print(f"{name}: {provider} / {model or 'client default'} / effort={effort or 'inherit'} / timeout={timeout}s")
     advisor = config["lanes"]["second-opinion"]
     for provider in ("codex", "claude"):
         choice = advisor[provider]
-        print(f"  saved {provider}: {choice['model']} / effort={choice['effort'] or 'inherit'}")
+        print(f"  saved {provider}: {choice['model'] or 'client default'} / effort={choice['effort'] or 'inherit'}")
 
 
 def picker(title, options, current):
@@ -207,18 +209,22 @@ def picker(title, options, current):
 
 def pick_option(title, provider, choice, allowed=None):
     cache = catalog.read()
-    models = list(cache.get("accounts", {}).get(provider, {}).get("models", {}) or MODELS[provider])
+    models = list(cache.get("accounts", {}).get(provider, {}).get("models", {}))
     if cache.get("available") is not None:
         models = [m for m in models if m in cache["available"].get(provider, [])]
-    if choice["model"] not in models:
+    if not allowed:
+        models.insert(0, AUTO)
+    if choice["model"] and choice["model"] not in models:
         models.append(choice["model"])
     model = picker(f"{title} — {provider} model", models + ["custom"], choice["model"])
     if model == "custom":
         model = input("Model ID: ").strip()
     if not catalog.valid_id(model):
         raise ConfigError("Invalid model ID")
+    if model == AUTO:
+        return dict(provider=provider, model=AUTO, effort=AUTO)
     levels = allowed(model, cache) if allowed else catalog.levels(provider, model, cache=cache)
-    effort = picker(f"{title} — default effort", ["inherit", *(levels or [])], choice["effort"] or "inherit")
+    effort = picker(f"{title} — default effort", ["inherit", *(levels or [])], "inherit" if choice["effort"] in (None, AUTO) else choice["effort"])
     return dict(provider=provider, model=model, effort=None if effort == "inherit" else effort)
 
 
@@ -276,22 +282,24 @@ def set_preference(args):
     if args.effort is not None:
         choice["effort"] = None if args.effort == "inherit" else args.effort
     provider, model, effort, _ = selection(merge(config, saved), args.lane, args.provider)
-    catalog.check(provider, model, effort)
+    if model != AUTO:
+        catalog.check(provider, model, None if effort == AUTO else effort)
     save_user(saved)
     print(f"Saved {user_path()}")
 
 
-def command(provider, model, effort, workspace, sandbox, final):
+def command(provider, model, effort, workspace, sandbox, final, resume=None):
     if provider == "codex":
-        argv = ["codex", "exec", "--json", "--model", model, "--sandbox", sandbox,
+        argv = ["codex", "exec", "--json", *(["--model", model] if model else []), "--sandbox", sandbox,
                 "-c", 'approval_policy="never"', "--skip-git-repo-check",
                 "--cd", str(workspace), "--output-last-message", str(final)]
         if effort:
             argv += ["-c", f"model_reasoning_effort={effort}"]
-        return argv + ["-"]
+        # Exec options must precede the resume subcommand, which rejects --sandbox and --cd.
+        return argv + (["resume", resume] if resume else []) + ["-"]
     # Neither --allowedTools alone nor plan mode guarantees a read-only review.
     # Remove customizations/MCP and all built-in tools except file inspection.
-    argv = ["claude", "-p", "--model", model, "--output-format", "json",
+    argv = ["claude", "-p", *(["--model", model] if model else []), "--output-format", "json",
             "--safe-mode", "--restricted", "--tools", "Read,Grep,Glob",
             "--allowedTools", "Read,Grep,Glob", "--strict-mcp-config",
             "--mcp-config", '{"mcpServers":{}}', "--permission-mode", "dontAsk",
@@ -343,15 +351,32 @@ def execute(argv, workspace, prompt, timeout):
         raise
 
 
+def first_choice(args, config, names, workspace):
+    """Make the first automatic choice only when a lane about to run needs one."""
+    if args.dry_run or getattr(args, "resume", None) or all(
+            selection(config, name, getattr(args, "provider", None) if name == "second-opinion" else None)[1] for name in names):
+        return config
+    autoselect.ensure()
+    return effective(workspace, args.context)[0]
+
+
 def invocation(args, config, name, workspace, probe=False):
     provider, model, effort, timeout = selection(config, name, getattr(args, "provider", None) if name == "second-opinion" else None, args.effort)
-    catalog.check(provider, model, effort)
+    resume = getattr(args, "resume", None)
+    if resume:
+        import threads
+        # Keep the thread's model and effort, so its context stays cached.
+        model, effort = threads.settings(resume, workspace, None if args.effort in (None, "inherit") else args.effort)
+    elif model:
+        catalog.check(provider, model, effort)
+    else:
+        print(f"WARN: no automatic model choice yet; using the {provider} default model. Check `adaptive models`.", file=sys.stderr)
     sandbox = "read-only" if name == "second-opinion" or probe else "workspace-write"
     with tempfile.TemporaryDirectory(prefix="arch-advisor-") as scratch:
         final = Path(scratch) / "final.txt"
-        argv = command(provider, model, effort, workspace, sandbox, final)
+        argv = command(provider, model, effort, workspace, sandbox, final, resume)
         print(f"COMMAND: {shlex.join(argv)}", flush=True)
-        print(f"WORKSPACE: {workspace}\nPROVIDER: {provider}\nMODEL_CONFIGURED: {model}\nEFFORT: {effort or 'inherit'}\nTIMEOUT_SECONDS: {timeout}", flush=True)
+        print(f"WORKSPACE: {workspace}\nPROVIDER: {provider}\nMODEL_CONFIGURED: {model or 'client default'}\nEFFORT: {effort or 'inherit'}\nTIMEOUT_SECONDS: {timeout}", flush=True)
         if args.dry_run:
             print("STATUS: dry-run (no model invocation)")
             return 0
@@ -371,18 +396,21 @@ def invocation(args, config, name, workspace, probe=False):
                           "rethink, decisive risks, file:line findings and missing evidence, under "
                           "300 words. Never claim tests you did not run.\n\nConsultation:\n" + prompt)
             else:
-                prompt = ("Implement the supplied specification in this workspace. The caller "
+                prompt = (("Correct your earlier work in this thread. Files may have changed since; read them again. "
+                           if resume else "Implement the supplied specification in this workspace. ") + "The caller "
                           "coordinates verification and review. Do not delegate or invoke advisor "
                           "or implementer lanes recursively. Respect user/project constraints. "
                           "Report the changes and actual verification evidence.\n\nSpecification:\n" + prompt)
         import time
         import adaptive
+        # Read a resumed thread's earlier totals before this run adds to them.
+        measured = adaptive.Usage(resume)
         started = time.monotonic()
         try:
             rc, output, errors, status = execute(argv, workspace, prompt, timeout)
         except KeyboardInterrupt:
             if not probe:
-                adaptive.collect(workspace, "codex", name, provider, model, effort,
+                adaptive.collect(workspace, "codex", name, provider, model or "client-default", effort,
                                  time.monotonic() - started, 130, adaptive.Usage(), args.task_id, args.context, level, inferred)
             raise
         duration = time.monotonic() - started
@@ -409,21 +437,23 @@ def invocation(args, config, name, workspace, probe=False):
                 advice = final.read_text(encoding="utf-8")
             except OSError:
                 pass
+        thread = next(filter(None, map(adaptive.thread_id, output.splitlines())), None) if provider == "codex" else None
         if rc == 0 and not advice.strip():
             rc, status = 1, "refused"
         if probe and rc == 0 and advice.strip() != "OK":
             rc, status = 1, "probe-failed"
         # A combined counter cannot be assigned to any one of multiple reported models.
         if not probe and len(reported) <= 1:
-            measured = adaptive.Usage()
             if provider == "claude":
                 measured.feed(output, provider)
             else:
                 for line in output.splitlines():
                     measured.feed(line, provider)
-            adaptive.collect(workspace, "codex", name, provider, reported[0] if reported else model, effort,
+            adaptive.collect(workspace, "codex", name, provider, reported[0] if reported else model or "client-default", effort,
                              duration, rc, measured, args.task_id, args.context, level, inferred)
         print(f"ARCH ADVISOR REPORT\nLANE: {name}\nSTATUS: {status}\nEXIT_CODE: {rc}")
+        if thread and name != "second-opinion":
+            print(f"CODEX_THREAD_ID: {thread} (use run {name} --resume for corrections)")
         if reported:
             print(f"MODELS_REPORTED: {', '.join(reported)}")
         if advice:
@@ -460,11 +490,12 @@ def main():
     change.add_argument("lane", choices=LANES)
     change.add_argument("--provider", choices=("codex", "claude"))
     change.add_argument("--model")
-    change.add_argument("--effort", choices=("inherit", *EFFORTS))
+    change.add_argument("--effort", choices=("inherit", AUTO, *EFFORTS))
     for action in ("run", "opinion", "smoke"):
         child = sub.add_parser(action)
         if action == "run":
             child.add_argument("lane", choices=("routine", "complex"))
+            child.add_argument("--resume", metavar="THREAD_ID", help="Continue a lane's Codex thread to correct its work")
         if action == "smoke":
             child.add_argument("lane", choices=LANES, nargs="?")
         child.add_argument("--cd", required=True, help="Target workspace, required before override resolution")
@@ -496,9 +527,11 @@ def main():
             if args.provider and args.lane in ("routine", "complex"):
                 raise ConfigError("--provider only applies to second-opinion")
             names = (args.lane,) if args.lane else LANES
+            config = first_choice(args, config, names, workspace)
             codes = [invocation(args, config, name, workspace, probe=True) for name in names]
             return 0 if all(code == 0 for code in codes) else 1
         name = "second-opinion" if args.action == "opinion" else args.lane
+        config = first_choice(args, config, (name,), workspace)
         return invocation(args, config, name, workspace)
     except (ConfigError, ValueError, recommend.RecommendationError) as error:
         print(f"ARCH ADVISOR REPORT\nSTATUS: configuration-error\nEXIT_CODE: 4\nREASON: {error}", file=sys.stderr)

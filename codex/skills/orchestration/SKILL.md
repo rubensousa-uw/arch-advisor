@@ -1,6 +1,6 @@
 ---
 name: orchestration
-description: "Coordinate the arch-advisor workflow in Codex: delegate implementation to configured routine or complex Codex CLI lanes, verify the result, and obtain an independent Astra or Claude second opinion. Use when the user requests this workflow or its implementation lanes."
+description: "Coordinate the arch-advisor workflow in Codex: delegate implementation to configured routine or complex Codex CLI lanes, verify the result, and obtain an independent Codex or Claude second opinion. Use when the user requests this workflow or its implementation lanes."
 ---
 
 # Arch Advisor for Codex
@@ -15,6 +15,37 @@ checkout or a particular plugin cache version. Use Python 3.10 or later.
 Use `python3 <runner> adaptive catalog` to check discovered models and
 supported efforts. Use `adaptive report` for daily benchmark proposals and
 verified comparisons. Only explicit acceptance applies a benchmark proposal.
+
+## Route by task
+
+The `UserPromptSubmit` hook adds one line naming the likely route. It is a keyword
+guess: the user's instructions and what you know about the task win. Without a line,
+decide from this table.
+
+| Task | Where it runs | Why |
+|---|---|---|
+| Questions, analysis, planning | Current session | The context is already here |
+| Small edit, commit | Current session | A lane would first have to read what you already know |
+| Settled implementation | `routine` lane | Clean context at a lower price |
+| Hard debugging, wide refactor | `complex` lane | Same model family, more effort |
+| Failed twice, or security-sensitive | `complex` lane, then `opinion` | This package has no Claude implementer |
+| Final review | `second-opinion` lane | A clean context, and a different model from the writer when one qualifies |
+| Running tests | Whoever wrote the code | It already has the context |
+| Documents, strategy | A new session if the subject is new | A cheaper model is enough |
+
+Models and efforts are not listed here because they change. The first run picks them
+from the account catalog and Artificial Analysis; `advisor.py adaptive models` shows them.
+Saved user and project settings win.
+
+## Keep the cache
+
+- Never change the session's model or effort halfway, and never ask the user to. It
+  discards the cached context. Suggest a new session only for a new subject.
+- Send large work to a lane, which starts with a small context. Keep small work here.
+- Send a correction back to the lane that did the work: run
+  `run <lane> --resume <CODEX_THREAD_ID>` with only the correction and no `--effort`.
+  Codex keeps the thread's model, effort and cached context.
+- Never use effort `max` or above unless the user asks for it.
 
 Inspect the effective configuration in the intended workspace:
 

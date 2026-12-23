@@ -19,12 +19,13 @@ An exclusive lock and a 24-hour interval also cover failures. Missing keys or
 failed sources leave the last successful data available for inspection.
 The `catalog` command reads that cache. `refresh` retries immediately.
 `refresh --available ids.json` restricts automatic comparisons to a provider
-map such as `{"codex":["gpt-6-luna"]}` until the next explicit refresh.
+map such as `{"codex":["gpt-6-luna"]}` until the next explicit refresh. Automatic
+choices and `models --update` keep to it too.
 OpenCode Go requires a selected subscription and explicit IDs, uses models.dev
 to match releases and always requires manual action. Set
 `ARCH_ADVISOR_REFRESH=0` before launch to suppress background updates and
 benchmark alerts while retaining measurement. `ARCH_ADVISOR_TELEMETRY=0`
-suppresses both. Neither changes hook trust.
+stops measurement and benchmark alerts; model checks and model-choice notices continue. Neither changes hook trust.
 
 Read `report --context CLASS` (default `general`) for five role comparisons and
 per-category evidence. `evaluations.new` shows additions since the previous

@@ -23,6 +23,9 @@ class LaneExecutionTests(unittest.TestCase):
         self.record = self.base / "calls.jsonl"
         self.config = self.base / "lanes.json"
         self.data = json.loads((ROOT / "config/lanes.json").read_text())
+        self.data['lanes']['routine'].update(model='routine-model', default_effort=None)
+        self.data['lanes']['complex'].update(model='complex-model', default_effort=None)
+        self.data['lanes']['2nd-advisor'].update(model='reviewer-model', default_effort=None)
         self.save_config()
         mock = self.bin / "codex"
         mock.write_text("""#!/usr/bin/env python3
@@ -31,7 +34,10 @@ args = sys.argv[1:]
 with open(os.environ['MOCK_CODEX_RECORD'], 'a') as record:
     record.write(json.dumps({'args': args, 'cwd': os.getcwd(), 'prompt': sys.stdin.read()}) + '\\n')
 mode = os.environ.get('MOCK_CODEX_MODE', 'success')
-model = args[args.index('--model') + 1]
+model = args[args.index('--model') + 1] if '--model' in args else None
+if os.environ.get('MOCK_USAGE'):
+    print(json.dumps({'type': 'thread.started', 'thread_id': os.environ['MOCK_THREAD']}))
+    print(json.dumps({'type': 'turn.completed', 'usage': json.loads(os.environ['MOCK_USAGE'])}))
 if model == os.environ.get('MOCK_NO_RESULT_MODEL'):
     mode = 'stdout_only'
 if mode != 'stdout_only' and '--output-last-message' in args:
@@ -47,7 +53,8 @@ if mode == 'timeout':
         timer.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$MOCK_TIMER_RECORD"\nshift\nexec "$@"\n')
         timer.chmod(0o755)
         self.env = os.environ.copy()
-        self.env["ARCH_ADVISOR_STATE_DIR"] = str(self.base / "adaptive-state")
+        self.env.update(ARCH_ADVISOR_STATE_DIR=str(self.base / "adaptive-state"), ARCH_ADVISOR_REFRESH="0",
+                        CODEX_HOME=str(self.base / "codex-home"))
         self.env.update(
             PATH=str(self.bin) + os.pathsep + self.env.get("PATH", ""),
             ARCH_ADVISOR_CONFIG=str(self.config),
