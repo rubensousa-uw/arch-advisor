@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.10.0** at the
-repository root and **Codex 1.7.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.11.0** at the
+repository root and **Codex 1.8.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Astra **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -14,9 +14,9 @@ each deliverable. Choose your Claude model directly inside Claude Code.
 | Component | Role | Default model |
 |---|---|---|
 | Claude session | Architecture and coordination | Your choice via `/model` |
-| `implementer-routine` | Routine implementation through Codex CLI | `gpt-6-luna` |
-| `implementer-complex` | Complex implementation through Codex CLI | `gpt-6.1-sol` |
-| `second-opinion` | Independent read-only advice and final review through Codex CLI | `gpt-6-astra` |
+| `implementer-routine` | Routine implementation through Codex CLI | `gpt-6.1-terra` |
+| `implementer-complex` | Complex implementation through Codex CLI | `gpt-6.2-sol` |
+| `second-opinion` | Independent read-only advice and final review through Codex CLI | `gpt-6.3-astra` |
 
 The agents' Claude wrappers inherit the session model. The actual Codex models
 come from `config/lanes.json` and your persistent selections. There is no separate
@@ -105,7 +105,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.10.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.11.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash
@@ -128,7 +128,8 @@ There are model and default effort lists for **Routine**, **Complex** and
 Claude Code controls: changing a value does not prompt a model, spend inference
 tokens, or run a conversational skill. `/arch-advisor:configure` has been removed.
 
-- Model: choose `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`, or `custom`. For
+- Model: choose `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`, or `custom`. The previous
+  `gpt-6-luna`, `gpt-6.1-sol` and `gpt-6-astra` choices remain available. For
   `custom`, fill the lane's custom model ID field, then select `custom`. Future
   IDs need no plugin update.
 - The static effort list includes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
@@ -149,7 +150,7 @@ using a model:
 ```bash
 claude plugin configure arch-advisor@arch-advisor --json
 claude plugin configure arch-advisor@arch-advisor --values-stdin <<'OPTIONS'
-{"routine_model":"gpt-6-luna","routine_effort":"medium","complex_model":"gpt-6.1-sol","complex_effort":"high","second_opinion_model":"gpt-6-astra","second_opinion_effort":"high"}
+{"routine_model":"gpt-6.1-terra","routine_effort":"medium","complex_model":"gpt-6.2-sol","complex_effort":"high","second_opinion_model":"gpt-6.3-astra","second_opinion_effort":"high"}
 OPTIONS
 ```
 
@@ -320,7 +321,7 @@ entries; adding a lane also requires an agent definition under `agents/`.
 ```json
 "2nd-advisor": {
   "agent": "second-opinion",
-  "model": "gpt-6-astra",
+  "model": "gpt-6.3-astra",
   "default_effort": "high",
   "efforts": ["low", "medium", "high", "xhigh", "max"],
   "timeout_seconds": 900

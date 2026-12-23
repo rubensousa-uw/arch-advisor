@@ -67,7 +67,7 @@ if mode != 'empty':
         self.assertIn("STATUS: complete", result.stdout)
         call = self.invocation()
         args = call["args"]
-        self.assertEqual(args[args.index("--model") + 1], "gpt-6-astra")
+        self.assertEqual(args[args.index("--model") + 1], "gpt-6.3-astra")
         self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
         self.assertIn('approval_policy="never"', args)
         self.assertIn("model_reasoning_effort=high", args)

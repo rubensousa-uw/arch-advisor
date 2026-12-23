@@ -25,9 +25,9 @@ What stays with the architect regardless of cost: decomposition, interface desig
 
 | Lane | Ships as | Invoke | Route here when |
 |---|---|---|---|
-| `routine` | GPT-6 Luna (effort per task) | `implementer-routine` agent | The spec fully determines the outcome: boilerplate, wiring, CRUD, mechanical edits, straightforward features. **Default lane.** Requires the codex CLI. |
-| `complex` | GPT-6.1 Sol (effort per task, up to `max`) | `implementer-complex` agent | The outcome depends heavily on judgment the spec can't capture: subtle concurrency, non-trivial algorithms, security-sensitive paths, hard debugging, wide-blast-radius refactors — or the routine lane has already failed the task once. Also the second runner when racing two lanes on one spec. One-off escalations, never the default. Requires the codex CLI. |
-| `second-opinion` | GPT-6 Astra | `second-opinion` agent | Independent read-only second opinion and mandatory final review; uses Codex CLI, never implements. |
+| `routine` | GPT-6.1 Terra (effort per task) | `implementer-routine` agent | The spec fully determines the outcome: boilerplate, wiring, CRUD, mechanical edits, straightforward features. **Default lane.** Requires the codex CLI. |
+| `complex` | GPT-6.2 Sol (effort per task, up to `max`) | `implementer-complex` agent | The outcome depends heavily on judgment the spec can't capture: subtle concurrency, non-trivial algorithms, security-sensitive paths, hard debugging, wide-blast-radius refactors — or the routine lane has already failed the task once. Also the second runner when racing two lanes on one spec. One-off escalations, never the default. Requires the codex CLI. |
+| `second-opinion` | GPT-6.3 Astra | `second-opinion` agent | Independent read-only second opinion and mandatory final review; uses Codex CLI, never implements. |
 
 Choose the Claude session model and effort with `/model` and `/effort` inside
 Claude Code. The plugin's wrappers inherit that model. Use
