@@ -760,6 +760,8 @@ def propose(args, *, local=False):
             choice = candidate["option"]
             if not baseline or choice == baseline_choice or (choice["provider"], choice["model"]) not in allowed:
                 continue
+            if choice["effort"] in catalog.HEAVY:
+                continue  # Never suggested, even when it did well here: it can cost several times more.
             comparison = comparisons.compare(assessed(baseline_choice), assessed(choice), args.metric,
                                              args.min_samples, args.confidence, len(eligible), saving_interval, wilson)
             comparisons_made.append(comparison)
@@ -878,6 +880,10 @@ def evaluate(workspace, host, context, role, rows, cache, candidates):
         # One notice covers every automatic lane; see autoselect.notice.
         return {"role": role, "context": context, "from": configured, "configured": configured,
                 "action": "keep", "reason": "automatic_selection"}
+    if configured and configured["model"] is None:
+        # Accepting a benchmark proposal here would pin a lane that is waiting for its first automatic choice.
+        return {"role": role, "context": context, "from": None, "configured": configured,
+                "action": "keep", "reason": "automatic_selection_pending"}
     baseline = catalog.resolved(configured, cache)
     counts = defaultdict(int)
     for task in group:

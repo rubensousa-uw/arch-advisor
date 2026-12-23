@@ -13,6 +13,8 @@ LEGACY = ("low", "medium", "high", "xhigh", "max")
 EFFORTS = ("none", "minimal", *LEGACY, "ultra", "persistent")
 # Never proposed automatically: these efforts multiply token use for small gains.
 HEAVY = ("max", "ultra", "persistent")
+# Quality floor per role, as a percentile of every measured option.
+FLOORS = {"session": 90, "routine": 70, "complex": 75, "second-opinion": 80, "verification": 75, "escalation": 90}
 DAY = 86400
 
 
@@ -124,14 +126,21 @@ def check(provider, model, effort, cache=None):
         raise ValueError("Invalid model or unsupported effort. Refresh the catalog or inherit the client default.")
 
 
+def outdated(cache):
+    """True when the stored benchmark was cut with floors from another version of this package."""
+    thresholds = cache.get("benchmark", {}).get("thresholds", {})
+    return cache.get("status", {}).get("aa") == "ok" and any(
+        thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items())
+
+
 def due(cache):
-    return not 0 <= time.time() - cache.get("attempt", 0) < DAY
+    return not 0 <= time.time() - cache.get("attempt", 0) < DAY or outdated(cache)
 
 
-def schedule():
-    if os.getenv("ARCH_ADVISOR_REFRESH") == "0" or not due(read()):
+def schedule(now=False):
+    if os.getenv("ARCH_ADVISOR_REFRESH") == "0" or not now and not due(read()):
         return
-    subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve())], stdin=subprocess.DEVNULL,
+    subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), *(["--now"] if now else [])], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                      cwd=Path(__file__).resolve().parent)
 
@@ -192,7 +201,9 @@ def refresh(force=True, available=None):
     try:
         try:
             lock.execute("BEGIN EXCLUSIVE")
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error):
+                raise
             return dict(read(), refresh_status="busy")
         cache = read()
         if not force and not due(cache):
@@ -288,4 +299,7 @@ def eligible(cache):
 
 
 if __name__ == "__main__":
-    refresh(force=False)
+    if "--now" in sys.argv:
+        refresh(available=read().get("available"))
+    else:
+        refresh(force=False)

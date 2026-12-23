@@ -23,19 +23,19 @@ coordinator. Claude provides a cross-provider review.
 
 No model IDs are fixed in the package. Lanes ship as `auto`:
 
-1. **First run.** The first session or lane call reads your account's model lists and
-   Artificial Analysis (AA), applies the rules below and stores the result in
+1. **First run.** The first session (in the background) or lane call reads your account's
+   model lists and Artificial Analysis (AA), applies the rules below and stores the result in
    `~/.local/state/arch-advisor/selection.json`. This takes a few seconds, uses no
    inference and shows one notice. Claude Code and Codex share the choice.
 2. **Every day, in the background.** The same rules run on fresh data. When a model that
-   was not measured before wins a role, or a chosen model leaves your account, you get one
-   notice. Nothing changes until you run `adaptive.py models --update`.
+   was not measured before wins a role, or a chosen model or effort leaves your account, you
+   get one notice. Nothing changes until you run `adaptive.py models --update`.
 
 | Role | Runs on | Cheapest option at or above | Benchmark |
 |---|---|---|---|
 | Routine | Codex | P70 | AA Intelligence Index |
 | Complex | Codex | P75 | AA Intelligence Index |
-| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the implementers' models | AA Intelligence Index |
+| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the automatic implementers' models when another qualifies | AA Intelligence Index |
 
 Efforts `max` and above are never chosen or suggested. Every measured effort competes, so
 a better model at a low effort can beat a cheaper model at a high one. The free AA API has
@@ -221,9 +221,9 @@ On macOS, the helper automatically loads `/etc/ssl/cert.pem` when Python has no
 default CA file or directory. Existing certificates and explicit `SSL_CERT_FILE`
 or `SSL_CERT_DIR` settings take priority; HTTPS verification remains enabled.
 
-All active subscriptions compete for every role on the same Pareto frontier:
+All active subscriptions compete for every role:
 Codex only uses Codex candidates; Claude + Codex uses both; OpenCode Go joins when
-selected. Every role picks the **cheapest frontier model above its quality floor**:
+selected. Every role picks the **cheapest model above its quality floor**, below maximum effort:
 session P90, routine P70, complex P75, review P80, verification P75, escalation P90 by
 default. Efforts `max` and above are never suggested. This adapts the idea from
 [OpenRouter Pareto Router](https://openrouter.ai/docs/guides/routing/routers/pareto-router),

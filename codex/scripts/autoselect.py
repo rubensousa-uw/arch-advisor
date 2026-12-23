@@ -5,6 +5,8 @@ The first run stores one choice per role. Later refreshes only suggest a change;
 """
 import json
 import os
+import re
+import sqlite3
 import time
 
 import catalog
@@ -54,16 +56,28 @@ def resolve(role, model, effort):
     return model, effort
 
 
+def newest(model, models):
+    """Subagents accept only a family alias, which runs the newest version. Choose nothing older."""
+    def parse(name):
+        match = re.match(r"claude-([a-z]+)-(\d+(?:-\d+)*)", name)
+        # An eight-digit part is a release date, not a version.
+        return (match[1], [int(part) for part in match[2].split("-") if len(part) < 8]) if match else (None, [])
+    family, version = parse(model)
+    return family is not None and all(parse(name)[1] <= version for name in models if parse(name)[0] == family)
+
+
 def choose(cache):
     """Cheapest measured option at or above each role's floor, never at a maximum effort."""
     rows = [row for row in catalog.eligible(cache) if row["option"]["effort"] not in catalog.HEAVY]
     result = {}
     for role, (provider, field) in POLICY.items():
-        floor = cache["benchmark"]["thresholds"].get(role.removesuffix("-claude"), {}).get("min_intelligence")
+        floor = cache.get("benchmark", {}).get("thresholds", {}).get(role.removesuffix("-claude"), {}).get("min_intelligence")
         if floor is None:
             continue
         options = [row for row in rows if row["option"]["provider"] == provider
                    and row.get(field) is not None and row[field] >= floor]
+        if role == "escalation":
+            options = [row for row in options if newest(row["option"]["model"], cache["accounts"][provider]["models"])]
         if role == "second-opinion":
             # A reviewer should not be the model that wrote the code, when there is a choice.
             writers = {result[name]["model"] for name in ("routine", "complex") if name in result}
@@ -79,18 +93,41 @@ def known(cache):
     return sorted({f'{row["option"]["provider"]}/{row["option"]["model"]}' for row in catalog.eligible(cache)})
 
 
-def save(cache, source, previous=None):
-    roles = choose(cache)
-    if not roles:
+def gone(row, cache):
+    """True when the account no longer offers this model or effort, or the user excluded the model."""
+    account = cache.get("accounts", {}).get(row["provider"])
+    if account is None:
+        return False
+    available = cache.get("available")
+    models = account["models"]
+    return (row["model"] not in models or row["effort"] is not None and row["effort"] not in models[row["model"]]
+            or available is not None and row["model"] not in available.get(row["provider"], []))
+
+
+def same(old, new):
+    return bool(old and new) and all(old[key] == new[key] for key in ("provider", "model", "effort"))
+
+
+def save(cache, source):
+    chosen = choose(cache)
+    if not chosen:
         return {}
-    value = dict(version=1, source=source, chosen_at=time.time(), index_version=cache["benchmark"]["version"],
-                 roles=roles, known=known(cache), previous=previous)
+    current = load()
+    old = current.get("roles", {})
+    # A client that did not answer today must not lose its roles.
+    roles = {**{role: row for role, row in old.items() if not gone(row, cache)}, **chosen}
+    value = dict(version=1, source=source, chosen_at=time.time(), index_version=cache["benchmark"]["version"], roles=roles,
+                 known=sorted({*known(cache), *current.get("known", [])}),
+                 previous={key: current[key] for key in ("roles", "known", "index_version")} if current else None)
+    if current and roles.keys() == old.keys() and all(same(old[role], roles[role]) for role in roles):
+        # Nothing changed: keep the undo point and the original date.
+        value.update({key: current.get(key) for key in ("source", "chosen_at", "previous")})
     catalog.atomic_write(path(), json.dumps(value, allow_nan=False, indent=1).encode())
     return value
 
 
 def first_run(cache):
-    return load() or save(cache, "first-run")
+    return load() or ({} if catalog.outdated(cache) else save(cache, "first-run"))
 
 
 def ensure():
@@ -105,7 +142,8 @@ def ensure():
     cache = catalog.read()
     state = cache.get("status", {}).get("aa") if 0 <= time.time() - cache.get("attempt", 0) < RETRY else None
     try:
-        if state in (None, "key_unavailable") and catalog.refresh().get("refresh_status") != "busy":
+        if (state in (None, "key_unavailable") or catalog.outdated(cache)) and catalog.refresh(
+                available=cache.get("available")).get("refresh_status") != "busy":
             return
         if state in ("ok", "unavailable"):
             first_run(cache)
@@ -114,7 +152,7 @@ def ensure():
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and not load():
             time.sleep(.5)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         pass
 
 
@@ -123,14 +161,14 @@ def changes(cache):
     current = load()
     if not current:
         return []
-    accounts = cache.get("accounts", {})
+    chosen = choose(cache)
     result = []
-    for role, new in choose(cache).items():
-        old = current["roles"].get(role)
-        if old and all(old[key] == new[key] for key in ("model", "effort")):
+    for role in POLICY:
+        old, new = current["roles"].get(role), chosen.get(role)
+        if same(old, new):
             continue
-        gone = old and old["model"] not in accounts.get(old["provider"], {}).get("models", {})
-        if not old or gone or f'{new["provider"]}/{new["model"]}' not in current["known"]:
+        # With nothing left above the floor, "to" is None and the lane needs the client's default.
+        if old and gone(old, cache) or new and (not old or f'{new["provider"]}/{new["model"]}' not in current["known"]):
             result.append({"role": role, "from": old, "to": new})
     return result
 
@@ -167,10 +205,11 @@ def notice(cache):
         return None
     updates = changes(cache)
     if updates:
-        parts = [f'{row["role"]} {label(row["from"])} → {label(row["to"])} '
-                 f'(AA {row["to"]["score"]:g}, ${row["to"]["cost_per_task_usd"]:.2f}/task)' for row in updates]
+        parts = [f'{row["role"]} {label(row["from"])} → ' + (
+            f'{label(row["to"])} (AA {row["to"]["score"]:g}, ${row["to"]["cost_per_task_usd"]:.2f}/task)' if row["to"]
+            else "no longer available, no measured replacement") for row in updates]
         return (["update", [[row["role"], label(row["to"])] for row in updates]],
-                "Arch Advisor · new models available · " + " · ".join(parts) + " · apply with `adaptive models --update`")
+                "Arch Advisor · model changes available · " + " · ".join(parts) + " · apply with `adaptive models --update`")
     if current["source"] == "first-run":
         return (["first-run", current["chosen_at"]],
                 "Arch Advisor · models chosen from your account and Artificial Analysis · "
@@ -182,9 +221,8 @@ def notice(cache):
 def update():
     cache = catalog.read()
     if not catalog.eligible(cache):
-        cache = catalog.refresh()
-    previous = load()
-    value = save(cache, "updated", {key: previous[key] for key in ("roles", "known", "index_version")} if previous else None)
+        cache = catalog.refresh(available=cache.get("available"))
+    value = save(cache, "updated")
     if not value:
         raise ValueError("No current benchmark data. Check `adaptive catalog` for the refresh status.")
     return value

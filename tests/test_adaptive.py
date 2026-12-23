@@ -77,6 +77,16 @@ class AdaptiveTests(unittest.TestCase):
         with patch.object(adaptive, 'availability', return_value=(self.allowed, [])):
             return adaptive.propose(self.args)
 
+    def test_maximum_effort_is_never_suggested_from_local_results(self):
+        self.seed()
+        self.assertTrue(self.propose()['suggestions'])
+        for effort in ('max', 'ultra', 'persistent'):
+            with adaptive.connect() as db:
+                db.execute('DELETE FROM runs')
+            self.new['effort'] = effort
+            self.seed()
+            self.assertEqual(self.propose()['suggestions'], [])
+
     def test_equal_perfect_results_need_sufficient_evidence_and_never_auto_apply(self):
         self.args.quality_margin = None
         for n in (10, 30):

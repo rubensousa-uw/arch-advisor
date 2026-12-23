@@ -552,6 +552,7 @@ class RecommendationTests(unittest.TestCase):
                   patch.object(recommend.getpass, "getpass", return_value="private-aa-key"),
                   patch.object(recommend, "fetch_json", side_effect=[dataset(), catalog()]) as fetch,
                   patch.object(recommend, "fetch_text", return_value="") as coding,
+                  patch.object(recommend.account, "schedule") as schedule,
                   contextlib.redirect_stdout(io.StringIO()) as output):
                 # redirect_stdout replaces the TTY; patch it inside this context.
                 with patch.object(sys.stdout, "isatty", return_value=True):
@@ -563,6 +564,7 @@ class RecommendationTests(unittest.TestCase):
             # The AA key never reaches models.dev or Terminal-Bench.
             coding.assert_called_once_with(recommend.CODING_URL)
             self.assertEqual([c.args for c in store.call_args_list], [(), ("private-aa-key",)])
+            schedule.assert_called_once_with(now=True)
 
     def test_snapshot_rejects_partial_data_duplicate_ids_and_terminal_controls(self):
         for data in [page([model("x", 1, 1), model("x", 2, 2)]),

@@ -29,7 +29,7 @@ decide from this table.
 | Settled implementation | `routine` lane | Clean context at a lower price |
 | Hard debugging, wide refactor | `complex` lane | Same model family, more effort |
 | Failed twice, or security-sensitive | `complex` lane, then `opinion` | This package has no Claude implementer |
-| Final review | `second-opinion` lane | A different model from the one that wrote the code |
+| Final review | `second-opinion` lane | A clean context, and a different model from the writer when one qualifies |
 | Running tests | Whoever wrote the code | It already has the context |
 | Documents, strategy | A new session if the subject is new | A cheaper model is enough |
 

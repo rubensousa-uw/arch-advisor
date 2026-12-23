@@ -18,6 +18,9 @@ TESTS = re.compile(r"\b(?:tests?|testes?|testa[r]?|suite|pytest|unittest|lint)\b
 DOCUMENT = re.compile(r"\b(?:escreve[r]?|cria[r]?|redige|redigir|prepara[r]?|faz|write|draft|prepare|create)\b.{0,40}?"
                       r"\b(?:proposta|proposal|estrategia|strategy|memo|artigo|article|newsletter|comunicado|"
                       r"business case|pitch|documento)\b")
+# In a repository these words mean code, even next to "strategy" or "article".
+CODE = re.compile(r"\b(?:code|codigo|class|classe|interface|pattern|padrao|function|funcao|method|metodo|module|modulo|"
+                  r"component|componente|endpoint|schema|script|hook|page|pagina|form|formulario|button|botao|route|rota)\b")
 PASTED = re.compile(r"<pasted_content\b.*?(?:</pasted_content[^>]*>|$)", re.S)
 
 
@@ -26,21 +29,23 @@ def kind(prompt, repository):
     text = normalized(prompt)
     role, context = classify(prompt)
     name = context.removeprefix("direct-")
-    if name.startswith("version-control"):
+    if name.startswith(("version-control", "analysis")):
         return None
-    if DOCUMENT.search(text):
+    if DOCUMENT.search(text) and not (repository and CODE.search(text)):
         return "documents"
-    if not repository or name.startswith(("analysis", "general")):
+    if not repository or name.startswith("general"):
         return None
     if name.startswith("review"):
         return "review"
     if name.startswith("tests"):
         return "tests" if TESTS.search(text) else None
+    if difficulty(prompt, role) == "simple":
+        return None
     if SECURITY.search(text):
         return "escalation"
     if HARD.search(text):
         return "complex"
-    if name.startswith("design") or difficulty(prompt, role) == "simple":
+    if name.startswith("design"):
         return None
     return "routine"
 

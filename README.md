@@ -32,20 +32,20 @@ validated before a call.
 
 No model IDs are fixed in the package. Lanes ship as `auto`:
 
-1. **First run.** The first session or lane call reads your account's model lists and
-   Artificial Analysis (AA), applies the rules below and stores the result in
+1. **First run.** The first session (in the background) or lane call reads your account's
+   model lists and Artificial Analysis (AA), applies the rules below and stores the result in
    `~/.local/state/arch-advisor/selection.json`. This takes a few seconds, uses no
    inference and shows one notice. Claude Code and Codex share the choice.
 2. **Every day, in the background.** The same rules run on fresh data. When a model that
-   was not measured before wins a role, or a chosen model leaves your account, you get one
-   notice. Nothing changes until you run `adaptive.py models --update`.
+   was not measured before wins a role, or a chosen model or effort leaves your account, you
+   get one notice. Nothing changes until you run `adaptive.py models --update`.
 
 | Role | Runs on | Cheapest option at or above | Benchmark |
 |---|---|---|---|
 | Routine | Codex | P70 | AA Intelligence Index |
 | Complex | Codex | P75 | AA Intelligence Index |
-| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the implementers' models | AA Intelligence Index |
-| Escalation (failed twice, security) | Claude | P90 | AA Intelligence Index |
+| Second opinion | Codex or Claude | P80; the Codex reviewer avoids the automatic implementers' models when another qualifies | AA Intelligence Index |
+| Escalation (failed twice, security) | Claude | P90; newest version of each model family, because subagents take only the family name | AA Intelligence Index |
 | Documents | Claude | P75 | AA Strategy and Ops Index |
 
 Efforts `max` and above are never chosen or suggested. Every measured effort competes, so
@@ -262,8 +262,8 @@ directory are missing. Existing trust stores and explicit `SSL_CERT_FILE` or
 
 The report starts with a setup table: component, role, suggested model with the
 exact AA effort variant, catalog model ID, invocation and routing guidance.
-All models from the selected active subscriptions compete for **every role** on
-the same Pareto frontier. Codex only means Codex candidates only; Claude + Codex
+All models from the selected active subscriptions compete for **every role**.
+Codex only means Codex candidates only; Claude + Codex
 means the union; enabling OpenCode Go adds its candidates too.
 
 | Component | Minimum general-intelligence percentile |
@@ -275,8 +275,8 @@ means the union; enabling OpenCode Go adds its candidates too.
 | `verifier` (verification/tests) | P75 |
 | `implementer-escalation` | P90 |
 
-For every role, choose the **cheapest frontier model meeting the quality floor**.
-Efforts `max` and above appear in the comparison but are never suggested.
+For every role, choose the **cheapest model meeting the quality floor**. Efforts `max` and
+above appear in the comparison but are never suggested, so a pick can sit off the frontier.
 This adapts the minimum-quality/lowest-price idea from the
 [OpenRouter Pareto Router](https://openrouter.ai/docs/guides/routing/routers/pareto-router);
 it does not call OpenRouter or use its curated coding tiers. The defaults above
@@ -337,7 +337,7 @@ execution come from the catalog, not from AA slugs.
 The filtered Pareto frontier maximizes the **AA Intelligence Index** and minimizes
 **AA cost per Intelligence Index task**. A candidate is excluded only when another
 is at least as capable and no more expensive, with one strict improvement. Ties
-remain. For comparison only, JSON also retains the global cheapest frontier point, highest score, and a
+remain. For comparison only, JSON also retains three points below maximum effort: cheapest, highest score, and a
 balanced point minimizing equal-weight squared distance to the ideal after
 normalizing both axes to the frontier's ranges. This balance is our heuristic,
 not an AA ranking, and does not select the role suggestions. Selection minimizes

@@ -42,7 +42,9 @@ def handle(host, event):
     try:
         catalog.schedule()
         if not message:
-            note = autoselect.unseen(catalog.read())
+            cache = catalog.read()
+            autoselect.first_run(cache)
+            note = autoselect.unseen(cache)
             if note or not measured:
                 return note
             context = os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")

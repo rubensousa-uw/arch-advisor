@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,7 @@ class Base(unittest.TestCase):
         floors = dict(routine=48, complex=51, documents=59, escalation=58, session=58, verification=51, **{"second-opinion": 54})
         value = dict(attempt=time.time(), accounts=accounts, available=None, status=dict(aa="ok", codex="ok", claude="ok"),
                      benchmark=dict(rows=rows, updated=time.time(), version=5, source="AA",
-                                    thresholds={role: dict(min_percentile=1, min_intelligence=floor) for role, floor in floors.items()}))
+                                    thresholds={role: dict(min_percentile=catalog.FLOORS.get(role, 75), min_intelligence=floor) for role, floor in floors.items()}))
         catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(value).encode())
         return value
 
@@ -133,7 +134,7 @@ class SelectionTests(Base):
 
     def test_first_lane_call_chooses_when_the_background_check_has_not(self):
         with patch.dict(os.environ, ARCH_ADVISOR_REFRESH="1"), patch.object(r, "api_key", return_value=("k", False)), \
-             patch.object(catalog, "refresh", side_effect=lambda: autoselect.first_run(self.cache()) and {}) as refresh:
+             patch.object(catalog, "refresh", side_effect=lambda **_: autoselect.first_run(self.cache()) and {}) as refresh:
             autoselect.ensure()
             autoselect.ensure()
         self.assertEqual(refresh.call_count, 1)
@@ -166,6 +167,144 @@ class SelectionTests(Base):
             self.assertEqual((choice["model"], choice["effort"]), expected)
 
 
+class ReviewRegressionTests(Base):
+    """One test per defect found in the review of the first version."""
+    def store(self, cache):
+        catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(cache).encode())
+        return cache
+
+    def models(self, *arguments):
+        with patch("builtins.print") as output:
+            code = a.main(["--cd", str(self.repo), "models", *arguments])
+        return code, output.call_args.args[0]
+
+    def test_floors_from_an_older_version_are_refreshed_before_choosing(self):
+        cache = self.cache()
+        cache["benchmark"]["thresholds"]["routine"]["min_percentile"] = 50
+        del cache["benchmark"]["thresholds"]["escalation"]
+        self.store(cache)
+        self.assertEqual(autoselect.first_run(cache), {})
+        with patch.dict(os.environ, ARCH_ADVISOR_REFRESH="1"), patch.object(catalog.subprocess, "Popen") as launch:
+            catalog.schedule()
+            launch.assert_called_once()
+            with patch.object(r, "api_key", return_value=("k", False)), patch.object(
+                    catalog, "refresh", side_effect=lambda **_: autoselect.first_run(self.cache()) and {}) as refresh:
+                autoselect.ensure()
+            refresh.assert_called_once()
+        self.assertIn("escalation", self.chosen())
+
+    def test_hook_makes_a_missing_choice_from_current_data_and_never_offers_to_pin_an_automatic_lane(self):
+        self.cache()
+        for host in ("claude", "codex"):
+            role = a.evaluations(self.repo, host, "general")["roles"][1]
+            self.assertEqual((role["action"], role["reason"]), ("keep", "automatic_selection_pending"))
+        event = dict(session_id="s", cwd=str(self.repo), hook_event_name="UserPromptSubmit", prompt="olá", turn_id="1")
+        with patch.dict(os.environ, ARCH_ADVISOR_REFRESH="1"), patch.object(catalog, "schedule"):
+            self.assertIn("models chosen", observe.handle("claude", event))
+        self.assertEqual(self.chosen()["routine"], "mid/medium")
+
+    def test_model_allowlist_survives_the_first_choice_and_updates(self):
+        allowed = {"codex": ["mid"], "claude": []}
+        cache = self.store(dict(self.cache(), available=allowed, attempt=0))
+        with patch.dict(os.environ, ARCH_ADVISOR_REFRESH="1"), patch.object(r, "api_key", return_value=("k", False)), \
+             patch.object(catalog, "discover", side_effect=OSError), patch.object(r, "load_aa", side_effect=OSError):
+            autoselect.ensure()
+            self.assertEqual(catalog.read()["available"], allowed)
+            self.store(cache)
+            self.assertEqual(self.models("--update")[0], 4)
+        self.assertEqual(catalog.read()["available"], allowed)
+
+    def test_update_keeps_roles_of_a_client_that_did_not_answer(self):
+        autoselect.first_run(self.cache())
+        before = self.chosen()
+        cache = self.cache(row("codex", "next", "low", 52, .3))
+        cache["status"]["claude"] = "unavailable"
+        self.store(cache)
+        autoselect.update()
+        self.assertEqual(self.chosen(), dict(before, routine="next/low", complex="next/low"))
+        self.assertEqual(autoselect.changes(self.cache(row("codex", "next", "low", 52, .3))), [])
+
+    def test_second_update_keeps_the_undo_point(self):
+        autoselect.first_run(self.cache())
+        self.cache(row("codex", "next", "low", 52, .3))
+        autoselect.update()
+        autoselect.update()
+        autoselect.undo()
+        self.assertEqual(self.chosen()["routine"], "mid/medium")
+
+    def test_retired_model_without_replacement_and_retired_effort_are_reported(self):
+        autoselect.first_run(self.cache())
+        cache = self.cache()
+        del cache["accounts"]["claude"]["models"]["claude-opus-9"]
+        lost = {item["role"]: item["to"] for item in autoselect.changes(cache)}
+        self.assertEqual(lost, {"escalation": None, "second-opinion-claude": None})
+        self.assertIn("escalation claude-opus-9/low → no longer available", autoselect.notice(cache)[1])
+        self.store(cache)
+        autoselect.update()
+        self.assertNotIn("escalation", self.chosen())
+        self.assertEqual(self.chosen()["documents"], "claude-sonnet-9/low")
+        cache = self.cache(row("codex", "small", "xhigh", 49, .9))
+        cache["accounts"]["codex"]["models"]["mid"].remove("medium")
+        self.assertEqual([(i["role"], autoselect.label(i["to"])) for i in autoselect.changes(cache) if i["role"] == "routine"],
+                         [("routine", "mid/high")])
+
+    def test_missing_benchmark_is_explained(self):
+        cache = self.cache()
+        autoselect.first_run(cache)
+        del cache["benchmark"]
+        cache["status"]["aa"] = "key_unavailable"
+        self.store(cache)
+        self.assertEqual(autoselect.changes(cache), [])
+        self.assertEqual(self.models()[0], 0)
+        with patch.object(catalog, "refresh", return_value=cache):
+            code, message = self.models("--update")
+        self.assertEqual(code, 4)
+        self.assertIn("No current benchmark data", message)
+
+    def test_unwritable_state_falls_back_at_once(self):
+        for text in ("unable to open database file", "attempt to write a readonly database"):
+            with patch.dict(os.environ, ARCH_ADVISOR_REFRESH="1"), patch.object(r, "api_key", return_value=("k", False)), \
+                 patch.object(catalog.sqlite3, "connect") as connect, patch.object(autoselect.time, "sleep", side_effect=AssertionError):
+                connect.return_value.execute.side_effect = sqlite3.OperationalError(text)
+                autoselect.ensure()
+        self.assertEqual(autoselect.load(), {})
+
+    def test_reference_points_leave_out_maximum_effort(self):
+        rows = [dict(id=name, name=name, intelligence=score, cost_per_task_usd=cost)
+                for name, score, cost in (("m (Max)", 60, 1), ("m (High)", 55, 2))]
+        self.assertEqual({item["id"] for item in r.choices(rows).values()}, {"m (High)"})
+        self.assertEqual(set(r.choices(rows[:1]).values()), {None})
+
+    def test_escalation_uses_the_version_its_alias_runs(self):
+        older = row("claude", "claude-opus-8-5", "low", 58, .2)
+        autoselect.first_run(self.cache(older))
+        self.assertEqual(self.chosen()["escalation"], "claude-opus-9/low")
+        self.assertEqual(self.chosen()["second-opinion-claude"], "claude-opus-8-5/low")
+        names = ["claude-opus-5-6", "claude-opus-5-10", "claude-haiku-4-5-20251001", "claude-haiku-5"]
+        self.assertEqual([name for name in names if autoselect.newest(name, names)], ["claude-opus-5-10", "claude-haiku-5"])
+
+    def test_first_choice_runs_only_for_a_lane_that_needs_it(self):
+        command = ["advisor.py", "run", "routine", "--cd", str(self.repo)]
+        path = advisor.user_path()
+        with patch.object(autoselect, "ensure") as ensure, patch.object(advisor, "invocation", return_value=0):
+            for extra, expected in ((["--dry-run"], 0), (["--resume", THREAD], 0), ([], 1)):
+                with patch.object(sys, "argv", command + extra):
+                    advisor.main()
+                self.assertEqual(ensure.call_count, expected, extra)
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(dict(lanes=dict(routine=dict(model="pinned", effort=None)))))
+            with patch.object(sys, "argv", command):
+                advisor.main()
+            self.assertEqual(ensure.call_count, 1)
+
+    def test_sources_parse_on_the_oldest_supported_python(self):
+        # Nested quotes in f-strings need 3.12; ast.parse cannot flag them on newer versions.
+        nested = re.compile(r"""f"[^"\n]*\{[^}"\n]*"[^}\n]*\}""")
+        for path in [*ROOT.glob("codex/scripts/*.py"), *ROOT.glob("scripts/*.py")]:
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                self.assertIsNone(nested.search(line), f"{path.name}:{number}")
+
+
 class RoutingTests(Base):
     def hint(self, prompt, host="claude", **fields):
         return routing.hint(host, dict(dict(cwd=str(self.repo), prompt=prompt, hook_event_name="UserPromptSubmit"), **fields))
@@ -177,10 +316,11 @@ class RoutingTests(Base):
                 ("investiga este deadlock", "implementer-complex agent (mid, effort high)"), ("refatora o módulo", "implementer-complex"),
                 ("implementa o login com autenticação", "implementer-escalation agent with model opus and effort low"),
                 ("podes rever o PR?", "second-opinion agent (big, effort medium)"), ("corre os testes", "resume that lane"),
-                ("ainda falha", "same lane with its CODEX_THREAD_ID"), ("tenta de novo", "failed twice"),
+                ("create a retry strategy class", "implementer-routine"), ("ainda falha", "same lane with its CODEX_THREAD_ID"), ("tenta de novo", "failed twice"),
                 ("escreve uma proposta para o cliente", "claude-sonnet-9 at effort low")):
             self.assertIn(expected, self.hint(prompt) or "", prompt)
         for prompt in ("o que faz esta função?", "faz commit e push", "corrige a gralha", "obrigado", "", "/model opus",
+                       "corrige a gralha na página de autenticação", "how do I write the strategy interface?",
                        "verifica o email", "desenha a arquitectura", "<task-notification>fix it</task-notification>"):
             self.assertIsNone(self.hint(prompt), prompt)
 

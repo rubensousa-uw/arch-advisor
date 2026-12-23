@@ -22,7 +22,7 @@ decide from this table.
 | Settled implementation | `routine` lane | Clean context at a lower price |
 | Hard debugging, wide refactor | `complex` lane | Same model family, more effort |
 | Failed twice, or security-sensitive | `implementer-escalation` agent | Strongest coder, without the failed context |
-| Final review | `second-opinion` lane | A different model from the one that wrote the code |
+| Final review | `second-opinion` lane | A clean context, and a different model from the writer when one qualifies |
 | Running tests | Whoever wrote the code | It already has the context |
 | Documents, strategy | A new session if the subject is new | A cheaper model is enough |
 
@@ -44,7 +44,7 @@ Saved user and project settings win.
 
 The economics of this pattern: the Claude architect orchestrates (judgment-heavy, volume-light), the routine lane does the typing (volume-heavy, cheap, cross-vendor), the complex lane takes the hard one-offs (cross-vendor, expensive, only when judgment decides the outcome), and the second-opinion advisor reviews independently in a clean context before anything ships. Three rules follow.
 
-**Emit judgment, not volume.** The architect's output is decomposition, specs, routing decisions, verdicts on diffs, and short reports. It does not type implementation code, test bodies, boilerplate, or config files. A code block longer than an interface signature or a few illustrative lines is a spec that hasn't been delegated yet — stop and delegate it. Fixing a lane's bug by hand is the same failure in disguise: send a corrected spec back to the lane instead.
+**Emit judgment, not volume.** The architect's output is decomposition, specs, routing decisions, verdicts on diffs, and short reports. Apart from small edits whose files are already in context, it does not type implementation code, test bodies, boilerplate, or config files. A longer code block is a spec that hasn't been delegated yet — stop and delegate it. Send a lane's bug back to the same lane thread as a correction instead of fixing it by hand.
 
 **Keep the context lean.** Everything in the architect's context is re-read at the architect's price on every turn. Delegate broad exploration, codebase searches, and log-grepping to a cheap read-only agent and keep only the conclusions; read files yourself only when the decision genuinely depends on the exact code. Don't paste long files, full diffs, or verbose command output into the conversation when a path reference or an excerpt will do.
 

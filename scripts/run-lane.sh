@@ -36,8 +36,11 @@ esac
 case "$FINAL" in ""|/*) ;; *) FINAL="$PWD/$FINAL" ;; esac
 WORKSPACE=$(CDPATH= cd -- "$WORKSPACE" && pwd)
 cd -- "$WORKSPACE"
+# A resumed thread keeps its own model and a dry run calls none, so neither waits for a first choice.
+REFRESH=${ARCH_ADVISOR_REFRESH:-1}
+if [ -n "$RESUME" ] || [ "$DRY" = 1 ]; then REFRESH=0; fi
 # Check the resolver status before eval, which can mask a failed substitution.
-if resolved=$("$script_dir/lane.sh" resolve "$LANE"); then
+if resolved=$(ARCH_ADVISOR_REFRESH=$REFRESH "$script_dir/lane.sh" resolve "$LANE"); then
   eval "$resolved"
 else
   rc=$?; exit "$rc"
@@ -52,7 +55,8 @@ else
   EFFORT=${EFFORT:-$LANE_DEFAULT_EFFORT}
 fi
 if [ -n "$EFFORT" ] && [ -z "$RESUME" ]; then
-  if "$script_dir/lane.sh" validate "$LANE" "$EFFORT"; then :; else rc=$?; exit "$rc"; fi
+  # Resolving already made any first choice this run needs.
+  if ARCH_ADVISOR_REFRESH=0 "$script_dir/lane.sh" validate "$LANE" "$EFFORT"; then :; else rc=$?; exit "$rc"; fi
 fi
 case "$LANE_TIMEOUT" in ""|*[!0-9]*) die "Lane timeout must be a positive integer" 3 ;; esac
 [ "$LANE_TIMEOUT" -gt 0 ] || die "Lane timeout must be positive" 3

@@ -148,7 +148,7 @@ def show(config, sources, as_json=False):
         print(f"  {source}")
     for name in LANES:
         provider, model, effort, timeout = selection(config, name)
-        print(f"{name}: {provider} / {model or "client default"} / effort={effort or 'inherit'} / timeout={timeout}s")
+        print(f"{name}: {provider} / {model or 'client default'} / effort={effort or 'inherit'} / timeout={timeout}s")
     advisor = config["lanes"]["second-opinion"]
     for provider in ("codex", "claude"):
         choice = advisor[provider]
@@ -351,6 +351,15 @@ def execute(argv, workspace, prompt, timeout):
         raise
 
 
+def first_choice(args, config, names, workspace):
+    """Make the first automatic choice only when a lane about to run needs one."""
+    if args.dry_run or getattr(args, "resume", None) or all(
+            selection(config, name, getattr(args, "provider", None) if name == "second-opinion" else None)[1] for name in names):
+        return config
+    autoselect.ensure()
+    return effective(workspace, args.context)[0]
+
+
 def invocation(args, config, name, workspace, probe=False):
     provider, model, effort, timeout = selection(config, name, getattr(args, "provider", None) if name == "second-opinion" else None, args.effort)
     resume = getattr(args, "resume", None)
@@ -367,7 +376,7 @@ def invocation(args, config, name, workspace, probe=False):
         final = Path(scratch) / "final.txt"
         argv = command(provider, model, effort, workspace, sandbox, final, resume)
         print(f"COMMAND: {shlex.join(argv)}", flush=True)
-        print(f"WORKSPACE: {workspace}\nPROVIDER: {provider}\nMODEL_CONFIGURED: {model or "client default"}\nEFFORT: {effort or 'inherit'}\nTIMEOUT_SECONDS: {timeout}", flush=True)
+        print(f"WORKSPACE: {workspace}\nPROVIDER: {provider}\nMODEL_CONFIGURED: {model or 'client default'}\nEFFORT: {effort or 'inherit'}\nTIMEOUT_SECONDS: {timeout}", flush=True)
         if args.dry_run:
             print("STATUS: dry-run (no model invocation)")
             return 0
@@ -510,8 +519,6 @@ def main():
         workspace = Path(args.cd).expanduser().resolve()
         if not workspace.is_dir():
             raise ConfigError(f"Workspace does not exist: {workspace}")
-        if args.action != "show":
-            autoselect.ensure()
         config, sources = effective(workspace, args.context)
         if args.action == "show":
             show(config, sources, args.json)
@@ -520,9 +527,11 @@ def main():
             if args.provider and args.lane in ("routine", "complex"):
                 raise ConfigError("--provider only applies to second-opinion")
             names = (args.lane,) if args.lane else LANES
+            config = first_choice(args, config, names, workspace)
             codes = [invocation(args, config, name, workspace, probe=True) for name in names]
             return 0 if all(code == 0 for code in codes) else 1
         name = "second-opinion" if args.action == "opinion" else args.lane
+        config = first_choice(args, config, (name,), workspace)
         return invocation(args, config, name, workspace)
     except (ConfigError, ValueError, recommend.RecommendationError) as error:
         print(f"ARCH ADVISOR REPORT\nSTATUS: configuration-error\nEXIT_CODE: 4\nREASON: {error}", file=sys.stderr)

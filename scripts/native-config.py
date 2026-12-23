@@ -18,7 +18,9 @@ if __name__ == '__main__':
                             os.getenv('ARCH_ADVISOR_TASK_CLASS', 'general'))
         config = effective(Path(sys.argv[1]), *lane_and_context)
         # The first lane call makes the first choice if the background check has not.
-        if any(entry.get('_automatic') and not entry['model'] for entry in config['lanes'].values()):
+        lanes = config['lanes']
+        if any(entry.get('_automatic') and not entry['model']
+               for entry in ([lanes[sys.argv[2]]] if len(sys.argv) == 3 and sys.argv[2] in lanes else lanes.values())):
             autoselect.ensure()
             config = effective(Path(sys.argv[1]), *lane_and_context)
         print(json.dumps(config))

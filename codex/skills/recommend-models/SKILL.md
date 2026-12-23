@@ -31,8 +31,8 @@ python3 <helper> --providers claude codex --json
 
 Present the returned `lane_recommendations` as a table: component, role, model
 with AA effort, provider/model ID, invocation and routing guidance. All active
-subscriptions compete for EVERY role on the same filtered Pareto frontier. Never
-restrict a role to a fixed provider. EVERY role picks the cheapest frontier model
+subscriptions compete for EVERY role. Never
+restrict a role to a fixed provider. EVERY role picks the cheapest model
 meeting its minimum general-intelligence percentile: session P90, routine P70,
 complex P75, review P80, verification/tests P75 and escalation P90 by default. Efforts `max`
 and above are shown but never suggested; never present one as the best choice. Use `--min-percentile ROLE=0..100` to override a

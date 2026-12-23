@@ -9,7 +9,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Arch Advisor for Codex",
-    "shortDescription": "Configurable implementation lanes and an Codex or Claude second opinion.",
+    "shortDescription": "Configurable implementation lanes and a Codex or Claude second opinion.",
     "developerName": "Ruben Sousa",
     "category": "Productivity",
     "capabilities": ["Read", "Write"],

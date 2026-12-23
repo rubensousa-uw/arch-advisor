@@ -37,7 +37,7 @@ TASKS = (
 PROVIDERS = {"claude": "anthropic", "codex": "openai", "opencode": "opencode-go"}
 SOURCE = "Artificial Analysis — https://artificialanalysis.ai/"
 KEYCHAIN_SERVICE = "arch-advisor.artificial-analysis"
-MIN_PERCENTILES = {"session": 90, "routine": 70, "complex": 75, "second-opinion": 80, "verification": 75, "escalation": 90}
+MIN_PERCENTILES = account.FLOORS
 
 
 class RecommendationError(Exception):
@@ -364,7 +364,11 @@ def pareto(rows):
         for other in rows)), key=lambda r: (r["cost_per_task_usd"], -r["intelligence"], r["id"]))
 
 
-def choices(frontier):
+def choices(rows):
+    """Reference points for comparison. Maximum efforts are left out, as everywhere a model is suggested."""
+    frontier = pareto([row for row in rows if benchmark_effort(row["name"]) not in account.HEAVY])
+    if not frontier:
+        return dict.fromkeys(("economical", "balanced", "most_capable"))
     low, high = frontier[0], max(frontier, key=lambda r: (r["intelligence"], -r["cost_per_task_usd"]))
     cost_range = high["cost_per_task_usd"] - low["cost_per_task_usd"]
     score_range = high["intelligence"] - low["intelligence"]
@@ -427,7 +431,7 @@ def lane_recommendations(rows, host, thresholds):
                        "invocation": invocation if supported else access["provider"] + " manually; plugin route unavailable" if access else "—",
                        "route_when": route_when, "model": selected, "access": access,
                        "benchmark_effort": benchmark_effort(selected["name"]) if selected else None,
-                       "reason": "Cheapest Pareto model meeting the quality floor" if selected else
+                       "reason": "Cheapest model meeting the quality floor, below maximum effort" if selected else
                                  "No model in your active subscriptions meets this quality floor; no automatic downgrade"})
     return result
 
@@ -491,8 +495,8 @@ def report(data, entries, warnings, source, host="codex", minimums=None, catalog
             "axes": {"maximize": "intelligence", "minimize": "cost_per_task_usd"},
             "cost_basis": "AA benchmark API cost per task; NOT subscription price, quota or Go allowance consumption",
             "balance_method": "Equal-weight normalized distance to ideal intelligence/cost within the filtered frontier",
-            "recommendations": choices(frontier), "host": host,
-            "selection_method": "Cheapest Pareto model meeting each role's minimum intelligence percentile",
+            "recommendations": choices(rows), "host": host,
+            "selection_method": "Cheapest model meeting each role's minimum intelligence percentile, below maximum effort",
             "quality_reference": {"population_count": population_count,
                                   "population": "All AA entries with valid Intelligence Index, including effort variants, before subscription filtering",
                                   "method": "Nearest-rank percentile of general intelligence, computed locally; not an AA coding percentile"},
@@ -677,6 +681,9 @@ def run(args):
                 keychain_key(key)
             except RecommendationError as error:
                 print(f"Warning: key not saved. {error}", file=sys.stderr)
+            else:
+                # A first key makes automatic lane choices possible; do not wait for the daily check.
+                account.schedule(now=True)
     catalog = read_json(args.catalog) if args.catalog else fetch_json(CATALOG_URL)
     entries, warnings = available_models(catalog, providers, read_json(args.available) if args.available else None)
     runs = coding_source = None

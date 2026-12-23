@@ -199,5 +199,29 @@ print('OK')
         self.assertIn('model_reasoning_effort=medium', call)
 
 
+    def test_first_choice_is_attempted_only_for_the_lane_that_needs_it(self):
+        # An invalid access profile stops a refresh before any network call, but leaves catalog.json behind.
+        profile = self.base / 'xdg/arch-advisor/recommendations.json'
+        profile.parent.mkdir(parents=True)
+        profile.write_text('{"providers": []}')
+        self.env.update(ARCH_ADVISOR_REFRESH='1', ARTIFICIAL_ANALYSIS_API_KEY='k', XDG_CONFIG_HOME=str(profile.parents[1]))
+        self.data['lanes']['routine'].update(model='pinned', default_effort='high')
+        self.data['lanes']['2nd-advisor'].update(model='pinned', default_effort='high')
+        self.legacy()
+        catalog = Path(self.env['ARCH_ADVISOR_STATE_DIR']) / 'catalog.json'
+        for attempted, script, *args in (
+                (False, 'lane.sh', 'resolve', 'routine'), (False, 'lane.sh', 'resolve', '2nd-advisor'),
+                (False, 'lane.sh', 'resolve', 'second-opinion'), (True, 'lane.sh', 'resolve', 'complex'),
+                (False, 'run-lane.sh', 'complex', '--dry-run'), (False, 'run-lane.sh', 'complex', '--dry-run', '--effort', 'high'),
+                (True, 'run-lane.sh', 'complex')):
+            with self.subTest(script=script, args=args):
+                catalog.unlink(missing_ok=True)
+                if script == 'run-lane.sh':
+                    args += ['--cd', str(self.workspace), '--sandbox', 'read-only']
+                result = self.command(script, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(catalog.exists(), attempted)
+
+
 if __name__ == '__main__':
     unittest.main()
