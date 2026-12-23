@@ -13,6 +13,10 @@ LEGACY = ("low", "medium", "high", "xhigh", "max")
 EFFORTS = ("none", "minimal", *LEGACY, "ultra", "persistent")
 # Never proposed automatically: these efforts multiply token use for small gains.
 HEAVY = ("max", "ultra", "persistent")
+# Raise when the stored benchmark gains a field that a choice needs.
+SCHEMA = 2
+# Roles that write or review code also need coding evidence.
+CODE_ROLES = ("routine", "complex", "second-opinion", "escalation")
 # Quality floor per role, as a percentile of every measured option.
 FLOORS = {"session": 90, "routine": 70, "complex": 75, "second-opinion": 80, "verification": 75, "escalation": 90}
 DAY = 86400
@@ -127,10 +131,11 @@ def check(provider, model, effort, cache=None):
 
 
 def outdated(cache):
-    """True when the stored benchmark was cut with floors from another version of this package."""
-    thresholds = cache.get("benchmark", {}).get("thresholds", {})
-    return cache.get("status", {}).get("aa") == "ok" and any(
-        thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items())
+    """True when another version of this package stored the benchmark. Indexes AA does not publish never count."""
+    benchmark = cache.get("benchmark", {})
+    thresholds = benchmark.get("thresholds", {})
+    return cache.get("status", {}).get("aa") == "ok" and (benchmark.get("schema") != SCHEMA or any(
+        thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items()))
 
 
 def due(cache):
@@ -145,7 +150,27 @@ def schedule(now=False):
                      cwd=Path(__file__).resolve().parent)
 
 
-def benchmark(key, accounts, providers, available):
+def coding(entries, previous):
+    """Best Terminal-Bench score per account model, with a floor per code role. Keeps the last result when offline.
+
+    It says which models can code. Most models are only tested at maximum effort, so it cannot choose the effort.
+    """
+    import recommend as r
+    try:
+        runs = r.parse_coding_runs(r.fetch_text(r.CODING_URL))
+    except r.RecommendationError:
+        return previous
+    scores = {}
+    for item in r.coding_candidates(runs, entries):
+        for access in item["access"]:
+            name = f'{access["provider"]}/{access["model_id"]}'
+            scores[name] = max(item["intelligence"], scores.get(name, 0))
+    population = [run["score"] for run in runs]
+    return dict(source=r.CODING_BENCHMARK, scores=scores,
+                floors={role: r.percentile_score(population, FLOORS[role]) for role in CODE_ROLES})
+
+
+def benchmark(key, accounts, providers, available, previous=None):
     import recommend as r
     data = r.load_aa(key)
     thresholds, population = r.quality_thresholds(data, r.MIN_PERCENTILES)
@@ -157,16 +182,20 @@ def benchmark(key, accounts, providers, available):
             continue
         for model in accounts.get(provider, {}).get("models", {}):
             if available is None or model in available.get(provider, []):
-                entries.append(dict(provider=provider, model_id=model, keys={r.normalized(model)}))
+                entries.append(dict(provider=provider, model_id=model, keys={r.normalized(model)}, coding_keys={r.normalized(model)}))
     candidates, _, _ = r.candidates(data["data"], entries)
     if not candidates:
         raise ValueError("No benchmark matches")
-    # Written work is judged on its own index; its floor is optional because AA may not publish it.
-    strategy = {item["id"]: item["intelligence"] for item in r.candidates(data["data"], entries, r.STRATEGY_INDEX)[0]}
-    try:
-        thresholds.update(r.quality_thresholds(data, {"documents": r.TASK_PERCENTILE}, r.STRATEGY_INDEX)[0])
-    except r.RecommendationError:
-        pass
+    # Each kind of work is judged on its own index, when AA publishes it.
+    scores = {}
+    for name, _, metric in r.TASKS:
+        kind = {"general": "analysis", "strategy-ops": "documents"}.get(name, name)
+        try:
+            thresholds.update(r.quality_thresholds(data, {kind: r.TASK_PERCENTILE}, metric)[0])
+        except r.RecommendationError:
+            continue
+        if metric != r.GENERAL_INDEX:
+            scores[kind] = {item["id"]: item["intelligence"] for item in r.candidates(data["data"], entries, metric)[0]}
     rows = []
     for item in candidates:
         effort = r.benchmark_effort(item["name"])
@@ -175,11 +204,11 @@ def benchmark(key, accounts, providers, available):
             supported = accounts.get(provider, {}).get("models", {}).get(model, [])
             if provider != "opencode" and (effort not in supported if effort else supported):
                 continue
-            rows.append(dict(option=dict(provider=provider, model=model, effort=effort), strategy=strategy.get(item["id"]),
+            rows.append(dict(option=dict(provider=provider, model=model, effort=effort), **{kind: found.get(item["id"]) for kind, found in scores.items()},
                              intelligence=item["intelligence"], cost_per_task_usd=item["cost_per_task_usd"]))
     if not rows:
         raise ValueError("No supported effort matches")
-    return dict(rows=rows, thresholds=thresholds, population=population, source=r.SOURCE,
+    return dict(schema=SCHEMA, coding=coding(entries, previous), rows=rows, thresholds=thresholds, population=population, source=r.SOURCE,
                 version=data["intelligence_index_version"], updated=time.time())
 
 
@@ -256,7 +285,7 @@ def refresh(force=True, available=None):
             status["aa"] = "key_unavailable"
         else:
             try:
-                cache["benchmark"] = benchmark(key, accounts, providers, available)
+                cache["benchmark"] = benchmark(key, accounts, providers, available, cache.get("benchmark", {}).get("coding"))
                 status["aa"] = "ok"
                 import autoselect
                 autoselect.first_run(cache)

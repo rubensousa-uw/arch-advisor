@@ -31,7 +31,7 @@ decide from this table.
 | Failed twice, or security-sensitive | `complex` lane, then `opinion` | This package has no Claude implementer |
 | Final review | `second-opinion` lane | A clean context, and a different model from the writer when one qualifies |
 | Running tests | Whoever wrote the code | It already has the context |
-| Documents, strategy | A new session if the subject is new | A cheaper model is enough |
+| Documents, research, finance, legal and other subjects | A new session if the subject is new | Each subject has its own model; see `models --table` |
 
 Models and efforts are not listed here because they change. The first run picks them
 from the account catalog and Artificial Analysis; `advisor.py adaptive models` shows them.

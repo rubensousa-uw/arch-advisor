@@ -8,7 +8,7 @@ from this skill) for cached account-aware comparisons. Inspect `evaluations.new`
 `evaluations.roles`, category `evaluation` and refresh status. Use `catalog` for
 model-specific effort lists and `refresh` for an explicit update without inference.
 Use `models` for the automatic lane choice, shared by every project, and its `suggested`
-changes. Show each role's old and new model, effort, score and cost. Run `models --update`
+changes. `models --table` lists the choice per kind of work. Show each role's old and new model, effort, score and cost. Run `models --update`
 only when the user accepts, and `models --undo` to go back. Never edit `selection.json`.
 Give verified local recommendations priority. Label AA-only proposals as trials,
 include the ID, route, sample counts and unknown local gains. Only an explicit

@@ -45,6 +45,7 @@ class CatalogTests(unittest.TestCase):
         self.target = dict(provider="codex", model="gpt-new", effort="medium")
         for mock in (patch.object(r, "api_key", return_value=("private-key", False)),
                      patch.object(r, "load_aa", return_value=self.data),
+                     patch.object(r, "fetch_text", side_effect=r.RecommendationError("offline")),
                      patch("shutil.which", side_effect=lambda name: name),
                      patch.object(catalog, "discover", side_effect=lambda p: (self.models[p], ["hidden"]))):
             mock.start()
