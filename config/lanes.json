@@ -5,7 +5,7 @@
   "lanes": {
     "routine": {
       "agent": "implementer-routine",
-      "model": "gpt-6-luna",
+      "model": "gpt-6.1-terra",
       "efforts": [
         "low",
         "medium",
@@ -19,7 +19,7 @@
     },
     "complex": {
       "agent": "implementer-complex",
-      "model": "gpt-6.1-sol",
+      "model": "gpt-6.2-sol",
       "efforts": [
         "low",
         "medium",
@@ -33,7 +33,7 @@
     },
     "2nd-advisor": {
       "agent": "second-opinion",
-      "model": "gpt-6-astra",
+      "model": "gpt-6.3-astra",
       "efforts": [
         "low",
         "medium",

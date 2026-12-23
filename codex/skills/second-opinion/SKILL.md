@@ -1,6 +1,6 @@
 ---
 name: second-opinion
-description: Obtain the configured read-only second opinion from GPT-6 Astra through Codex CLI or Claude through Claude Code CLI. Use when the user requests an arch-advisor second opinion or the arch-advisor workflow requires its final review.
+description: Obtain the configured read-only second opinion from GPT-6.3 Astra through Codex CLI or Claude through Claude Code CLI. Use when the user requests an arch-advisor second opinion or the arch-advisor workflow requires its final review.
 ---
 
 # Second opinion

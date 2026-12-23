@@ -37,9 +37,9 @@ class CatalogTests(unittest.TestCase):
                          ARCH_ADVISOR_CONFIG="", ARCH_ADVISOR_CODEX_CONFIG="")
         env.start()
         self.addCleanup(env.stop)
-        self.models = dict(codex={"gpt-old": ["high"], "gpt-6-luna": ["high"], "gpt-new": ["ultra", "persistent"]},
+        self.models = dict(codex={"gpt-old": ["high"], "gpt-6.1-terra": ["high"], "gpt-new": ["ultra", "persistent"]},
                            claude={"claude-opus-5": ["low"]})
-        self.data = dict(data=[aa("gpt-old (High)", 10, 5), aa("gpt-6-luna (High)", 20, 4),
+        self.data = dict(data=[aa("gpt-old (High)", 10, 5), aa("gpt-6.1-terra (High)", 20, 4),
                                aa("gpt-new (High)", 10, .01), aa("gpt-new (Persistent)", 60, 2),
                                aa("claude-opus-5 (Low)", 60, 1)], intelligence_index_version=5)
         self.target = dict(provider="codex", model="gpt-new", effort="persistent")
@@ -121,7 +121,7 @@ class CatalogTests(unittest.TestCase):
     def test_inherited_baseline_and_direct_observations(self):
         for effort in ("high", "low"):
             for _ in range(10):
-                row = a.record(self.work, "claude", dict(provider="codex", model="gpt-6-luna", role="routine",
+                row = a.record(self.work, "claude", dict(provider="codex", model="gpt-6.1-terra", role="routine",
                                                        effort=effort, duration_seconds=1, exit_code=0))
                 a.feedback(self.work, "claude", row["task_id"], "accepted", "test:1")
         result = a.evaluations(self.work, "claude", "general")["roles"][1]

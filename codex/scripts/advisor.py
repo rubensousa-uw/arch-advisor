@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = ROOT / "config/defaults.json"
 LANES = ("routine", "complex", "second-opinion")
 MODELS = {
-    "codex": ("gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"),
+    "codex": ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"),
     "claude": ("opus", "sonnet", "haiku"),
 }
 

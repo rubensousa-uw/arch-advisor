@@ -94,7 +94,7 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
         self.assertEqual(self.cli("set", "second-opinion", "--provider", "claude", "--model", "sonnet", "--effort", "high").returncode, 0)
         self.assertEqual(self.cli("set", "second-opinion", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "medium").returncode, 0)
         data = self.show()["lanes"]
-        self.assertEqual(data["routine"]["model"], "gpt-6-luna")
+        self.assertEqual(data["routine"]["model"], "gpt-6.1-terra")
         self.assertEqual(data["second-opinion"]["claude"], {"model": "sonnet", "effort": "high"})
         self.assertEqual(data["second-opinion"]["codex"]["effort"], "medium")
 
@@ -286,7 +286,7 @@ sys.exit(int(os.environ.get('MOCK_EXIT', '0')))
             receive(marker)
         self.assertEqual(process.wait(timeout=3), 0)
         config = json.loads(self.settings.read_text())["lanes"]
-        self.assertEqual((config["routine"]["model"], config["routine"]["effort"]), ("gpt-6-astra", "medium"))
+        self.assertEqual((config["routine"]["model"], config["routine"]["effort"]), ("gpt-6.3-astra", "medium"))
         self.assertEqual(config["second-opinion"]["provider"], "claude")
         self.assertEqual(config["second-opinion"]["claude"]["effort"], "max")
         self.assertEqual(config["second-opinion"]["codex"]["effort"], "medium")

@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.7.0
+# Arch Advisor for Codex — 1.8.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -8,9 +8,9 @@ opinion from **Astra or Claude**.
 | Component | Factory model | Factory effort |
 |---|---|---|
 | Codex session | Your session choice | Your session choice |
-| Routine | `gpt-6-luna` | `high` |
-| Complex | `gpt-6.1-sol` | `high` |
-| Second opinion, Codex | `gpt-6-astra` | `medium` |
+| Routine | `gpt-6.1-terra` | `high` |
+| Complex | `gpt-6.2-sol` | `high` |
+| Second opinion, Codex | `gpt-6.3-astra` | `medium` |
 | Second opinion, Claude | `opus` | `high` |
 
 The selected second-opinion provider initially is Codex. Both provider choices
@@ -105,11 +105,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.7.0 and the
+Use the `installedPath` returned at installation. For version 1.8.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.7.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.8.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 
@@ -134,10 +134,10 @@ python3 "$ADVISOR_RUNNER" show --cd /absolute/path/to/project --json
 For exact noninteractive settings, with no inference:
 
 ```sh
-python3 "$ADVISOR_RUNNER" set routine --model gpt-6-luna --effort high
-python3 "$ADVISOR_RUNNER" set complex --model gpt-6.1-sol --effort high
+python3 "$ADVISOR_RUNNER" set routine --model gpt-6.1-terra --effort high
+python3 "$ADVISOR_RUNNER" set complex --model gpt-6.2-sol --effort high
 python3 "$ADVISOR_RUNNER" set second-opinion --provider claude --model opus --effort high
-python3 "$ADVISOR_RUNNER" set second-opinion --provider codex --model gpt-6-astra --effort medium
+python3 "$ADVISOR_RUNNER" set second-opinion --provider codex --model gpt-6.3-astra --effort medium
 ```
 
 Omitted fields keep their saved values. Neither menu nor `set` changes the Codex
