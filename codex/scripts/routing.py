@@ -3,6 +3,7 @@
 The hint is added after the prompt, so it never invalidates the session's cached context.
 It stays silent for work that belongs in the current session and when the task is unclear.
 """
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -24,11 +25,13 @@ CODE = re.compile(r"\b(?:code|codigo|class|classe|interface|pattern|padrao|funct
 # Outside a repository, only an explicit piece of work gets a hint. Plain questions stay silent.
 WORK = re.compile(r"\b(?:escreve[r]?|cria[r]?|redige|redigir|prepara[r]?|faz|rever|reve|revisa[r]?|analisa[r]?|calcula[r]?|"
                   r"pesquisa[r]?|compara[r]?|resume|resumir|planeia|planear|write|draft|prepare|create|review|analy[sz]e|"
-                  r"calculate|research|compare|summari[sz]e|plan)\b")
+                  r"calculate|research|compare|summari[sz]e|plan|traduz(?:ir)?|translate|extrai[r]?|extract|negoceia[r]?|negociar|"
+                  r"negotiate|avalia[r]?|evaluate|assess)\b")
 QUESTION = re.compile(r"(?:why|how|where|what|which|when|porque|por que|como|onde|qual|quais|quanto|quantos|o que|quando)\b")
-ANALYSIS = re.compile(r"\b(?:analisa[r]?|pesquisa[r]?|compara[r]?|resume|resumir|analy[sz]e|research|compare|summari[sz]e)\b")
+ANALYSIS = re.compile(r"\b(?:analisa[r]?|pesquisa[r]?|compara[r]?|resume|resumir|analy[sz]e|research|compare|summari[sz]e|"
+                      r"avalia[r]?|evaluate|assess)\b")
 # Verbs that rarely mean code, for folders that keep documents under version control.
-DESK = re.compile(ANALYSIS.pattern + r"|\b(?:prepara[r]?|redige|redigir|prepare|draft)\b")
+DESK = re.compile(ANALYSIS.pattern + r"|\b(?:prepara[r]?|redige|redigir|prepare|draft|traduz(?:ir)?|translate|negoceia[r]?|negociar|negotiate)\b")
 BUILD = re.compile(r"\b(?:app|site|website|api|dashboard|bug|git|deploy|plugin|teste?s?|parser|pr|diff|branch|commit|service|"
                    r"servico|query|table|tabela|column|coluna|import|export|logic|logica|refactor)\b")
 # First match wins, so the narrower subjects come first.
@@ -46,11 +49,39 @@ SUBJECTS = (
     ("documents", r"propostas?|proposals?|estrategias?|strateg(?:y|ies)|memos?|artigos?|articles?|newsletters?|comunicados?|"
                   r"business case|pitch|documentos?|relatorios?|reports?|apresentac(?:ao|oes)|presentations?|emails?"),
 )
+# Difficulty of work without code. Hard subjects win: a wrong "simple" costs quality, a wrong "complex" only a little money.
+# "Short" or "simple" must describe the thing to make, not its subject ("a small company", "short-term").
+SMALL = r"(?:simples|simple|rapid[oa]s?|quick|curt[oa]s?|short|breves?|brief|basic[oa]?s?)"
+PIECE = (r"(?:resumos?|notas?|memos?|emails?|mensage(?:m|ns)|textos?|listas?|tabelas?|cartas?|artigos?|propostas?|orcamentos?|"
+         r"relatorios?|documentos?|comunicados?|analises?|comparac(?:ao|oes)|revis(?:ao|oes)|planos?|traduc(?:ao|oes)|tarefas?|"
+         r"coisas?|summar(?:y|ies)|notes?|messages?|texts?|lists?|letters?|articles?|proposals?|budgets?|reports?|documents?|"
+         r"analys[ie]s|comparisons?|reviews?|plans?|translations?|tasks?|overviews?|answers?|respostas?)")
+EASY = re.compile(rf"\b(?:{PIECE}(?: (?:muito|bem|mais))? {SMALL}(?! prazo)|{SMALL} (?!term\b|ratio\b|prazo\b)(?:[\w-]+ )?{PIECE})\b")
+DEEP = re.compile(r"\b(?:complex[oa]?s?|complicad[oa]s?|detalhad[oa]s?|detailed|aprofundad[oa]s?|exaustiv[oa]s?|in-depth|thorough|"
+                  r"comprehensive|negocia\w*|negoceia\w*|negotiat\w*|riscos?|risks?|litigios?|litigation|due diligence|fus(?:ao|oes)|"
+                  r"mergers?|aquisic(?:ao|oes)|acquisitions?|reestruturac(?:ao|oes)|restructuring|auditorias?|audit|"
+                  r"modelos? financeiros?|financial models?|plano de negocios?|business (?:plan|case)|valuation|cenarios?|"
+                  r"scenarios?|plurianua(?:l|is)|multi-?year|estrateg\w+|strateg\w+|parecer|legal opinion|compliance|"
+                  r"precos de transferencia|transfer pricing|previs(?:ao|oes)|forecasts?|ensaios? clinicos?|clinical trials?|"
+                  r"arquitect?ura|architecture|migrac(?:ao|oes)|migrations?)\b")
+LIGHT = re.compile(r"\b(?:resume|resumir|summari[sz]e|traduz(?:ir)?|translate|emails?|comunicados?|lembretes?|extrai[r]?|extract)\b")
+# A simple change is worth a lane only when it is repeated in many places.
+WIDE = re.compile(r"\b(?:(?:todos|todas) (?:os|as)|em todo|all (?:the )?(?:files|usages|occurrences|modules|places)|everywhere|"
+                  r"across|whole (?:repo|project|codebase))\b")
 PASTED = re.compile(r"<pasted_content\b.*?(?:</pasted_content[^>]*>|$)", re.S)
 
 
 def subject(text, default):
     return next((name for name, words in SUBJECTS if re.search(rf"\b(?:{words})\b", text)), default)
+
+
+def depth(prompt):
+    explicit = os.getenv("ARCH_ADVISOR_DIFFICULTY")
+    if explicit in autoselect.LEVELS:
+        return explicit
+    text = normalized(prompt)
+    return ("complex" if DEEP.search(text) or HARD.search(text) or SECURITY.search(text)
+            else "simple" if EASY.search(text) or LIGHT.search(text) else "standard")
 
 
 def kind(prompt, repository):
@@ -77,7 +108,7 @@ def kind(prompt, repository):
     if name.startswith("tests"):
         return "tests" if TESTS.search(text) else None
     if difficulty(prompt, role) == "simple":
-        return None
+        return "repeated" if WIDE.search(text) else None
     if SECURITY.search(text):
         return "escalation"
     if HARD.search(text):
@@ -87,8 +118,11 @@ def kind(prompt, repository):
     return "routine"
 
 
-def lane(host, workspace, role):
+def lane(host, workspace, role, level="standard"):
     """Name a lane with the settings it will really use, including saved overrides."""
+    if (role, level) in autoselect.VARIANTS:
+        with difficulty_of(level):
+            return lane(host, workspace, role) + (f", with `DIFFICULTY: {level}`" if host == "claude" else f", with `--difficulty {level}`")
     if role == "second-opinion":
         where = "the arch-advisor:second-opinion agent" if host == "claude" else "`advisor.py opinion`"
     else:
@@ -106,6 +140,18 @@ def lane(host, workspace, role):
         return f"{where} ({model or 'client default model'}, effort {effort or 'inherited'})"
     except (OSError, ValueError, KeyError, TypeError):
         return where
+
+
+@contextmanager
+def difficulty_of(level):
+    before = os.environ.get("ARCH_ADVISOR_DIFFICULTY")
+    os.environ["ARCH_ADVISOR_DIFFICULTY"] = level
+    try:
+        yield
+    finally:
+        os.environ.pop("ARCH_ADVISOR_DIFFICULTY")
+        if before is not None:
+            os.environ["ARCH_ADVISOR_DIFFICULTY"] = before
 
 
 def escalation(host, workspace):
@@ -139,15 +185,19 @@ def hint(host, event):
         if not task:
             return None
         if task in autoselect.KINDS:
-            enough = autoselect.advise(task, host)
+            level = depth(action)
+            enough = autoselect.advise(task, level, host)
             if not enough:
                 return None
-            advice = (f"{task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
+            advice = (f"{level} {task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
                       "once that a new session costs less. Never change model or effort in this session.")
         elif task == "tests":
             advice = "tests → if a lane wrote the code, resume that lane with its CODEX_THREAD_ID; otherwise run them here."
         elif task == "review":
-            advice = f"review → {lane(host, workspace, 'second-opinion')}."
+            level = depth(action)
+            advice = f"{level} review → {lane(host, workspace, 'second-opinion', level)}."
+        elif task == "repeated":
+            advice = f"simple change in many places → {lane(host, workspace, 'routine', 'simple')}. A few places stay here."
         elif task == "escalation":
             advice = f"security-sensitive change → {escalation(host, workspace)}."
         elif task == "complex":

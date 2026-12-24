@@ -57,10 +57,18 @@ class Base(unittest.TestCase):
             accounts.setdefault(choice["provider"], dict(models={}))["models"].setdefault(choice["model"], []).append(choice["effort"])
         floors = dict(routine=48, complex=51, documents=59, escalation=58, session=58, verification=51, **{"second-opinion": 54})
         value = dict(attempt=time.time(), accounts=accounts, available=None, status=dict(aa="ok", codex="ok", claude="ok"),
-                     benchmark=dict(schema=catalog.SCHEMA, rows=rows, updated=time.time(), version=5, source="AA",
+                     benchmark=dict(schema=catalog.SCHEMA, levels=catalog.LEVELS, rows=rows, updated=time.time(), version=5, source="AA",
                                     thresholds={role: dict(min_percentile=catalog.FLOORS.get(role, 75), min_intelligence=floor) for role, floor in floors.items()}))
         catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(value).encode())
         return value
+
+    def rollout(self, totals=(100, 10, 80, 0), effort="medium"):
+        folder = self.work / "codex/sessions/2026/12/23"
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = [dict(type="turn_context", payload=dict(model="thread-model", effort=effort, cwd=str(self.repo)))]
+        if totals:
+            lines.append(dict(type="token_usage_record", payload=dict(thread_token_usage=dict(zip(threads.FIELDS, totals)))))
+        (folder / f"rollout-2026-12-23T00-00-00-{THREAD}.jsonl").write_text("not json\n" + "\n".join(map(json.dumps, lines)) + "\n")
 
     def chosen(self, roles=autoselect.SHARED):
         return {role: autoselect.label(item) for role, item in autoselect.load()["roles"].items() if role in roles}
@@ -315,7 +323,7 @@ class KindTests(Base):
         return cache
 
     def test_each_kind_uses_its_own_index_in_each_client(self):
-        cache = self.kinds(row("claude", "claude-sonnet-9", "high", 53, 1.3, 64, finance=62, legal=55),
+        cache = self.kinds(row("claude", "claude-sonnet-9", "high", 53, 1.2, 64, finance=62, legal=55),
                            row("codex", "big", "high", 57, 2.4, 63, finance=61, legal=59), finance=60, legal=58)
         for item in cache["benchmark"]["rows"]:
             if item["option"] == dict(provider="codex", model="mid", effort="high"):
@@ -359,7 +367,8 @@ class KindTests(Base):
         with patch.object(r, "fetch_text", return_value=""), patch.object(r, "parse_coding_runs", return_value=runs):
             found = catalog.coding(entries, None)
         self.assertEqual(found["scores"], {"codex/mid-6": 60})
-        self.assertEqual(found["floors"], {"routine": 70, "complex": 80, "second-opinion": 80, "escalation": 90})
+        self.assertEqual(found["floors"], {"routine": 70, "complex": 80, "second-opinion": 80, "escalation": 90,
+                                           "routine-simple": 50, "second-opinion-complex": 90})
         with patch.object(r, "fetch_text", side_effect=r.RecommendationError("offline")):
             self.assertEqual(catalog.coding(entries, found), found)
 
@@ -402,8 +411,138 @@ class KindTests(Base):
         with patch("builtins.print") as output:
             self.assertEqual(a.main(["--cd", str(self.repo), "models", "--table"]), 0)
         text = output.call_args.args[0]
-        self.assertEqual(len(text.splitlines()), 5 + len(autoselect.KINDS))
-        self.assertRegex(text, r"Analysis +claude-opus-9/low \$1\.40 +mid/high \$0\.70 +general index")
+        self.assertEqual(len(text.splitlines()), 2 * (4 + len(autoselect.KINDS)) + 3)
+        self.assertRegex(text, r"Legal +— +claude-opus-9/low \$1\.40\* +— +legal index")
+        self.assertRegex(text, r"Analysis +— +claude-opus-9/low \$1\.40 +— +general index")
+        self.assertRegex(text, r"Analysis +— +mid/high \$0\.70 +— +general index")
+        self.assertRegex(text, r"Planning +— +use Claude Code +— +general index")
+
+
+class DifficultyTests(Base):
+    """The same kind of work needs a better model when it is harder."""
+    def levels(self):
+        cache = self.cache(row("codex", "tiny", "high", 40, .3, finance=48), row("claude", "claude-sonnet-9", "high", 54, 1.3, 64, finance=62))
+        scores = {("claude-opus-9", "low"): 66, ("claude-sonnet-9", "low"): 58, ("mid", "high"): 57, ("big", "medium"): 59}
+        for item in cache["benchmark"]["rows"]:
+            choice = item["option"]
+            item.setdefault("finance", scores.get((choice["model"], choice["effort"])))
+        floors = {"analysis-simple": 40, "analysis": 51, "analysis-complex": 58, "finance-simple": 45, "finance": 58, "finance-complex": 65,
+                  "routine-simple": 38, "second-opinion-complex": 59, "planning-simple": 51, "planning-complex": 59}
+        cache["benchmark"]["thresholds"].update({name: dict(min_percentile=1, min_intelligence=floor) for name, floor in floors.items()})
+        catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(cache).encode())
+        return cache
+
+    def test_each_level_has_its_own_choice(self):
+        autoselect.first_run(self.levels())
+        roles = {role: autoselect.label(item) for role, item in autoselect.load()["roles"].items()}
+        self.assertEqual([roles.get(autoselect.name("finance", level, host)) for host in ("claude", "codex") for level in autoselect.LEVELS],
+                         ["claude-sonnet-9/low", "claude-sonnet-9/low", "claude-opus-9/low", "tiny/high", "big/medium", None])
+        self.assertEqual([roles[role] for role in ("routine-simple", "routine", "complex")], ["tiny/high", "mid/medium", "mid/high"])
+        self.assertEqual(roles["second-opinion-claude-complex"], "claude-opus-9/low")
+
+    def test_levels_differ_only_when_the_step_is_worth_it(self):
+        def planning(*rows):
+            cache = self.levels()
+            cache["benchmark"]["rows"] = [row("claude", "claude-opus-9", effort, score, cost) for effort, score, cost in rows]
+            cache["accounts"]["claude"]["models"]["claude-opus-9"] = ["low", "medium", "high", "xhigh"]
+            cache["benchmark"]["thresholds"].update({name: dict(min_percentile=catalog.FLOORS.get(name, 1), min_intelligence=floor) for name, floor in (
+                ("planning-simple", 48), ("session", 53), ("planning-complex", 58))})
+            chosen = autoselect.choose(cache)
+            return [chosen[autoselect.name("planning", level, "claude")]["effort"] for level in autoselect.LEVELS]
+        cheap, near, better, far = ("low", 49, .74), ("medium", 54, 1.42), ("high", 59, 1.44), ("xhigh", 61, 2.2)
+        # 1% more for five points is taken; the complex level is a real step up.
+        self.assertEqual(planning(cheap, near, better, far), ["low", "high", "xhigh"])
+        # One point more, or more than twice the cost, is not worth it.
+        self.assertEqual(planning(cheap, near, better, ("xhigh", 60, 2.2)), ["low", "high", "high"])
+        self.assertEqual(planning(cheap, near, better, ("xhigh", 62, 3.5)), ["low", "high", "high"])
+        # A complex floor that the standard choice misses is still reached, whatever it costs.
+        self.assertEqual(planning(cheap, near, ("high", 59, 3.5)), ["low", "medium", "high"])
+
+    def test_declared_difficulty_changes_automatic_lanes_only(self):
+        autoselect.first_run(self.levels())
+        lane = [str(ROOT / "scripts/run-lane.sh"), "routine", "--cd", str(self.repo), "--sandbox", "read-only", "--dry-run"]
+        packaged = [sys.executable, "-B", str(ROOT / "codex/scripts/advisor.py"), "run", "routine", "--cd", str(self.repo), "--dry-run"]
+        for command in (lane, packaged):
+            for level, model in (("simple", "tiny"), ("standard", "mid"), ("complex", "mid")):
+                output = subprocess.run([*command, "--difficulty", level], input="x", text=True, capture_output=True, check=True)
+                self.assertRegex(output.stdout + output.stderr, rf"(?i)model\w*[=:] ?{model}\b", (command[0], level))
+        # A correction stays on the thread's own model, with or without the level.
+        self.rollout()
+        for command in (lane, packaged):
+            for extra in ([], ["--difficulty", "simple"], ["--difficulty", "complex"]):
+                output = subprocess.run([*command, "--resume", THREAD, *extra], input="x", text=True, capture_output=True, check=True)
+                self.assertRegex(output.stdout + output.stderr, r"(?i)model\w*[=:] ?thread-model\b", (command[0], extra))
+        advisor.user_path().parent.mkdir(parents=True)
+        advisor.user_path().write_text(json.dumps(dict(lanes=dict(routine=dict(model="pinned", effort="high")))))
+        output = subprocess.run([*packaged, "--difficulty", "simple"], text=True, capture_output=True, check=True)
+        self.assertIn("MODEL_CONFIGURED: pinned", output.stdout)
+
+    def test_selection_without_levels_gains_them_and_older_versions_can_still_read_it(self):
+        cache = self.levels()
+        autoselect.first_run(cache)
+        old = json.loads(autoselect.path().read_text())
+        self.assertFalse({role for role in {**old["roles"], **old["tasks"]} if role.endswith(("-simple", "-complex", "-complex-codex"))})
+        del old["levels"], old["floors"]
+        autoselect.path().write_text(json.dumps(old))
+        before = autoselect.load()["roles"]
+        autoselect.first_run(cache)
+        after = autoselect.load()["roles"]
+        self.assertEqual({role: after[role] for role in before}, before)
+        self.assertIn("finance-complex", after)
+        self.assertEqual(autoselect.changes(cache), [])
+        del cache["benchmark"]["levels"]
+        self.assertTrue(catalog.due(cache))
+
+    def test_upgrade_during_an_outage_adds_the_levels_later(self):
+        cache = self.levels()
+        autoselect.first_run(cache)
+        old = json.loads(autoselect.path().read_text())
+        del old["levels"], old["floors"]
+        autoselect.path().write_text(json.dumps(old))
+        stale = json.loads(json.dumps(cache))
+        del stale["benchmark"]["levels"]
+        stale["benchmark"]["thresholds"] = {name: value for name, value in stale["benchmark"]["thresholds"].items()
+                                            if not name.endswith(("-simple", "-complex"))}
+        self.assertTrue(catalog.due(stale))
+        catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(stale).encode())
+        with patch.object(catalog, "discover", side_effect=OSError), patch.object(r, "api_key", return_value=("k", "test")), \
+                patch.object(r, "load_aa", side_effect=r.RecommendationError("HTTP 429")) as calls:
+            failed = catalog.refresh(force=False)
+            catalog.refresh(force=False)
+        self.assertEqual((failed["status"]["aa"], calls.call_count), ("unavailable", 1))
+        autoselect.first_run(failed)
+        self.assertNotIn("finance-complex", autoselect.load()["roles"])
+        # Until then every level uses the standard choice.
+        self.assertIn("claude-sonnet-9 at effort low is enough", autoselect.advise("finance", "complex", "claude"))
+        autoselect.first_run(cache)
+        self.assertIn("claude-opus-9 at effort low is enough", autoselect.advise("finance", "complex", "claude"))
+
+    def test_prompt_difficulty_is_told_apart(self):
+        for prompt, expected in (
+                ("resume este contrato", "simple"), ("traduz este relatório clínico", "simple"), ("write a short memo on pricing", "simple"),
+                ("um orçamento simples para a festa", "simple"), ("a quick market comparison", "simple"), ("faz um breve texto", "simple"),
+                ("prepara um plano para uma pequena empresa", "standard"), ("analisa o contrato de curto prazo", "standard"),
+                ("write a legal brief", "standard"), ("calcula o quick ratio", "standard"), ("prepare a short term budget", "standard"),
+                ("prepare a short-term forecast", "complex"), ("prepare a small business valuation", "complex"),
+                ("resumo rápido dos riscos da fusão", "complex"), ("analisa este contrato", "standard"), ("prepara o orçamento de 2027", "standard"),
+                ("prepara a negociação do contrato", "complex"), ("prepara um modelo financeiro com três cenários", "complex"),
+                ("resume os riscos desta aquisição", "complex"), ("review the auth migration", "complex")):
+            self.assertEqual(routing.depth(prompt), expected, prompt)
+        with patch.dict(os.environ, ARCH_ADVISOR_DIFFICULTY="complex"):
+            self.assertEqual(routing.depth("resume este contrato"), "complex")
+
+    def test_hint_uses_the_level_and_offers_the_others(self):
+        autoselect.first_run(self.levels())
+        def hint(prompt, host="claude"):
+            return routing.hint(host, dict(cwd=str(self.repo), prompt=prompt, hook_event_name="UserPromptSubmit"))
+        text = hint("prepara um modelo financeiro com três cenários")
+        self.assertIn("complex finance → claude-opus-9 at effort low is enough", text)
+        self.assertIn("If you judge it differently: simple or standard, claude-sonnet-9 at effort low", text)
+        self.assertIn("complex finance → Claude Code with claude-opus-9 at effort low is enough", hint("prepara um modelo financeiro", "codex"))
+        self.assertIn("implementer-routine agent (tiny, effort high), with `DIFFICULTY: simple`", hint("corrige a gralha em todos os ficheiros"))
+        self.assertIn("`advisor.py run routine` (tiny, effort high), with `--difficulty simple`", hint("corrige a gralha em todos os ficheiros", "codex"))
+        self.assertIn("complex review → `advisor.py opinion`", hint("review the auth migration", "codex"))
+        self.assertNotIn("ARCH_ADVISOR_DIFFICULTY", os.environ)
 
 
 class RoutingTests(Base):
@@ -475,14 +614,6 @@ class RoutingTests(Base):
 
 
 class ResumeTests(Base):
-    def rollout(self, totals=(100, 10, 80, 0), effort="medium"):
-        folder = self.work / "codex/sessions/2026/12/23"
-        folder.mkdir(parents=True, exist_ok=True)
-        lines = [dict(type="turn_context", payload=dict(model="thread-model", effort=effort, cwd=str(self.repo)))]
-        if totals:
-            lines.append(dict(type="token_usage_record", payload=dict(thread_token_usage=dict(zip(threads.FIELDS, totals)))))
-        (folder / f"rollout-2026-12-23T00-00-00-{THREAD}.jsonl").write_text("not json\n" + "\n".join(map(json.dumps, lines)) + "\n")
-
     def test_thread_settings_are_kept_and_mismatches_refused(self):
         self.rollout()
         self.assertEqual(threads.settings(THREAD, self.repo), ("thread-model", "medium"))

@@ -14,7 +14,7 @@ wrapper use the Claude session model; the Codex advisor's model is
 
 Receive the question or final-review goal, constraints, exact workspace, affected
 paths and diff/base reference, available verification evidence, and optionally
-`REASONING: <effort>`. Keep the review independent: do not request or read the
+`REASONING: <effort>` and `DIFFICULTY: simple|standard|complex`. Keep the review independent: do not request or read the
 Claude session's conclusions before this first pass. Never invoke other agents.
 
 Use `${CLAUDE_PLUGIN_ROOT}/scripts/second-opinion.sh` in a normal plugin
@@ -33,7 +33,8 @@ and effort. Feed the complete consultation through stdin using a quoted heredoc:
 CONSULTATION
 ```
 
-Omit `--effort` if the caller omitted it; the helper applies the saved lane
+Add `--difficulty "$DIFFICULTY"` if the caller gave one: an automatic lane uses a
+stronger model for complex reviews. Omit `--effort` if the caller omitted it; the helper applies the saved lane
 default, or inherits Codex if none is saved, and reports the effective value.
 Do not interpolate the consultation into command arguments or change
 the selected model. The helper validates effort, resolves project/user overrides,

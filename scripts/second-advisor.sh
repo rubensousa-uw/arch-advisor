@@ -1,6 +1,6 @@
 #!/bin/sh
 # Read a consultation from stdin and return advice from the configured Codex lane.
-# Usage: second-advisor.sh [--effort RUNG] [--cd WORKSPACE]
+# Usage: second-advisor.sh [--effort RUNG] [--difficulty LEVEL] [--cd WORKSPACE]
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -11,11 +11,11 @@ fail() {
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --effort|--cd)
+    --effort|--difficulty|--cd)
       [ "$#" -ge 2 ] && [ -n "$2" ] || fail unavailable "Missing value for $1" 2
-      case "$1" in --effort) EFFORT="$2" ;; --cd) WORKSPACE="$2" ;; esac
+      case "$1" in --effort) EFFORT="$2" ;; --difficulty) export ARCH_ADVISOR_DIFFICULTY="$2" ;; --cd) WORKSPACE="$2" ;; esac
       shift 2 ;;
-    -h|--help) printf 'Usage: second-advisor.sh [--effort RUNG] [--cd WORKSPACE] < consultation\n'; exit 0 ;;
+    -h|--help) printf 'Usage: second-advisor.sh [--effort RUNG] [--difficulty LEVEL] [--cd WORKSPACE] < consultation\n'; exit 0 ;;
     *) fail unavailable "Unknown argument: $1" 2 ;;
   esac
 done
