@@ -34,6 +34,8 @@ done
 RUNNER="$(dirname -- "$LANE_SH")/run-lane.sh"
 [ -x "$RUNNER" ] || { echo "arch-advisor: cannot locate run-lane.sh" >&2; exit 3; }
 
+# DIFFICULTY is the spec's simple|standard|complex, or empty. Set it first: it can change the model.
+[ -z "${DIFFICULTY:-}" ] || export ARCH_ADVISOR_DIFFICULTY="$DIFFICULTY"
 if resolved=$("$LANE_SH" resolve routine); then
   eval "$resolved"
 else
@@ -71,6 +73,10 @@ fi
 The codex CLI does **not** validate `model_reasoning_effort` client-side — it prints whatever you hand it and lets the API reject it mid-run. `lane.sh validate` is where the refusal actually happens. If it exits non-zero, return `STATUS: unavailable` with its message in `REASON`. Never round a rejected rung to a neighbouring rung.
 
 If the spec omits `REASONING:`, leave `EFFORT` empty and omit the flag. The runner uses `LANE_DEFAULT_EFFORT` if saved, otherwise the global Codex default; report that effective value. If an effort is explicitly supplied but `efforts` is `null`, **refuse before calling Codex**, preserving the validation error. Never silently discard a requested effort, choose a different default yourself, or round it.
+
+If the spec carries `DIFFICULTY: simple|standard|complex`, set `DIFFICULTY` to it, otherwise
+to an empty string, before resolving the lane. An automatic lane uses a cheaper model for
+simple work, so the effort must be validated against that model. A resumed thread keeps its own.
 
 ## Corrections resume the same thread
 
@@ -124,6 +130,7 @@ a refusal, whatever caused it.
 set -- "$RUNNER" routine --cd "$WORKSPACE" --sandbox workspace-write \
   --output-last-message "$FINAL"
 [ -z "$EFFORT" ] || set -- "$@" --effort "$EFFORT"
+[ -z "$DIFFICULTY" ] || set -- "$@" --difficulty "$DIFFICULTY"
 [ -z "$RESUME" ] || set -- "$@" --resume "$RESUME"
 run_status=0
 "$@" < "$SPEC" || run_status=$?

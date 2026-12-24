@@ -19,12 +19,13 @@ decide from this table.
 |---|---|---|
 | Questions, analysis, planning | Current session | The context is already here |
 | Small edit, commit | Current session | A lane would first have to read what you already know |
+| Simple change repeated in many places | `routine` lane with `DIFFICULTY: simple` in the spec | A cheaper model is enough |
 | Settled implementation | `routine` lane | Clean context at a lower price |
 | Hard debugging, wide refactor | `complex` lane | Same model family, more effort |
 | Failed twice, or security-sensitive | `implementer-escalation` agent | Strongest coder, without the failed context |
-| Final review | `second-opinion` lane | A clean context, and a different model from the writer when one qualifies |
+| Final review | `second-opinion` lane; `DIFFICULTY: complex` for architecture, security or migrations | A clean context, and a different model from the writer when one qualifies |
 | Running tests | Whoever wrote the code | It already has the context |
-| Documents, research, finance, legal and other subjects | A new session if the subject is new | Each subject has its own model; see `models --table` |
+| Documents, research, finance, legal and other subjects | A new session if the subject is new | Each subject and difficulty has its own model; see `models --table` |
 
 Models and efforts are not listed here because they change. The first run picks them
 from the account catalog and Artificial Analysis; `scripts/adaptive.py models` shows them.

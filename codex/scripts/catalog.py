@@ -13,6 +13,10 @@ LEGACY = ("low", "medium", "high", "xhigh", "max")
 EFFORTS = ("none", "minimal", *LEGACY, "ultra", "persistent")
 # Never proposed automatically: these efforts multiply token use for small gains.
 HEAVY = ("max", "ultra", "persistent")
+# Harder work needs a better model. Floors for each difficulty of a kind of work, and of the roles that vary with it.
+DIFFICULTY = {"-simple": 50, "": 75, "-complex": 90}
+LEVELS = {"routine-simple": 50, "second-opinion-complex": 90, "planning-simple": 70, "planning-complex": 90,
+          **{"analysis" + level: floor for level, floor in DIFFICULTY.items()}}
 # Raise when the stored benchmark gains a field that a choice needs.
 SCHEMA = 2
 # Roles that write or review code also need coding evidence.
@@ -134,7 +138,8 @@ def outdated(cache):
     """True when another version of this package stored the benchmark. Indexes AA does not publish never count."""
     benchmark = cache.get("benchmark", {})
     thresholds = benchmark.get("thresholds", {})
-    return cache.get("status", {}).get("aa") == "ok" and (benchmark.get("schema") != SCHEMA or any(
+    return cache.get("status", {}).get("aa") == "ok" and (
+        benchmark.get("schema") != SCHEMA or benchmark.get("levels") != LEVELS or any(
         thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items()))
 
 
@@ -167,13 +172,14 @@ def coding(entries, previous):
             scores[name] = max(item["intelligence"], scores.get(name, 0))
     population = [run["score"] for run in runs]
     return dict(source=r.CODING_BENCHMARK, scores=scores,
-                floors={role: r.percentile_score(population, FLOORS[role]) for role in CODE_ROLES})
+                floors={role: r.percentile_score(population, floor) for role, floor in {**FLOORS, **LEVELS}.items()
+                        if role.removesuffix("-simple").removesuffix("-complex") in CODE_ROLES})
 
 
 def benchmark(key, accounts, providers, available, previous=None):
     import recommend as r
     data = r.load_aa(key)
-    thresholds, population = r.quality_thresholds(data, r.MIN_PERCENTILES)
+    thresholds, population = r.quality_thresholds(data, {**r.MIN_PERCENTILES, **LEVELS})
     entries = []
     for provider in providers:
         if provider == "opencode":
@@ -189,13 +195,14 @@ def benchmark(key, accounts, providers, available, previous=None):
     # Each kind of work is judged on its own index, when AA publishes it.
     scores = {}
     for name, _, metric in r.TASKS:
-        kind = {"general": "analysis", "strategy-ops": "documents"}.get(name, name)
+        if metric == r.GENERAL_INDEX:
+            continue
+        kind = {"strategy-ops": "documents"}.get(name, name)
         try:
-            thresholds.update(r.quality_thresholds(data, {kind: r.TASK_PERCENTILE}, metric)[0])
+            thresholds.update(r.quality_thresholds(data, {kind + level: floor for level, floor in DIFFICULTY.items()}, metric)[0])
         except r.RecommendationError:
             continue
-        if metric != r.GENERAL_INDEX:
-            scores[kind] = {item["id"]: item["intelligence"] for item in r.candidates(data["data"], entries, metric)[0]}
+        scores[kind] = {item["id"]: item["intelligence"] for item in r.candidates(data["data"], entries, metric)[0]}
     rows = []
     for item in candidates:
         effort = r.benchmark_effort(item["name"])
@@ -208,7 +215,7 @@ def benchmark(key, accounts, providers, available, previous=None):
                              intelligence=item["intelligence"], cost_per_task_usd=item["cost_per_task_usd"]))
     if not rows:
         raise ValueError("No supported effort matches")
-    return dict(schema=SCHEMA, coding=coding(entries, previous), rows=rows, thresholds=thresholds, population=population, source=r.SOURCE,
+    return dict(schema=SCHEMA, levels=LEVELS, coding=coding(entries, previous), rows=rows, thresholds=thresholds, population=population, source=r.SOURCE,
                 version=data["intelligence_index_version"], updated=time.time())
 
 

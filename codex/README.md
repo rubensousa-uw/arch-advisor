@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.10.0
+# Arch Advisor for Codex — 1.11.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -31,17 +31,22 @@ No model IDs are fixed in the package. Lanes ship as `auto`:
    was not measured before wins a role, or a chosen model or effort leaves your account, you
    get one notice. Nothing changes until you run `adaptive.py models --update`.
 
-| Kind of work | Runs on | Cheapest option at or above | Judged by |
-|---|---|---|---|
-| Code: settled change (routine) | Codex | P70 | AA Intelligence Index, coding check |
-| Code: hard debugging, refactor (complex) | Codex | P75 | AA Intelligence Index, coding check |
-| Final review (second opinion) | Codex or Claude | P80; the Codex reviewer avoids the automatic implementers' models when another qualifies | AA Intelligence Index, coding check |
-| Planning | Your session | P90 | AA Intelligence Index |
-| Analysis and research | Your session | P75 | AA Intelligence Index |
-| Documents and strategy | Your session | P75 | AA Strategy and Ops Index |
-| Finance, legal, healthcare, engineering, economics | Your session | P75 | The AA index for that subject |
+| Kind of work | Runs on | Simple | Standard | Complex | Judged by |
+|---|---|---|---|---|---|
+| Code | Codex lanes | P50 (routine, `simple`) | P70 (routine) | P75 (complex) | AA Intelligence Index, coding check |
+| Final review (second opinion) | Codex or Claude | P80 | P80 | P90 | AA Intelligence Index, coding check |
+| Planning | Your session | P70 | P90 | P90 | AA Intelligence Index |
+| Analysis and research | Your session | P50 | P75 | P90 | AA Intelligence Index |
+| Documents and strategy | Your session | P50 | P75 | P90 | AA Strategy and Ops Index |
+| Finance, legal, healthcare, engineering, economics | Your session | P50 | P75 | P90 | The AA index for that subject |
 
-Work in your session has one choice for Claude Code and one for Codex.
+Each cell is a quality floor. The cheapest measured option at or above it is chosen, or a
+better one that costs at most 10% more. When the standard choice already reaches the
+complex floor, complex work takes an option at least 2 points better for at most twice the
+cost; if there is none, both levels use the same choice. The
+Codex reviewer avoids the automatic implementers' models when another qualifies. Work in
+your session has one choice for Claude Code and one for Codex; if nothing in one client
+reaches the floor, the other is suggested.
 
 - **Coding check.** A model that writes or reviews code must also score above the same
   percentile on Terminal-Bench 4.1. Most models are tested there only at maximum effort, so
@@ -56,7 +61,7 @@ a better model at a low effort can beat a cheaper model at a high one.
 
 ```sh
 python3 /path/to/plugin/scripts/adaptive.py models            # current choice and any suggestion
-python3 /path/to/plugin/scripts/adaptive.py models --table    # the choice per kind of work
+python3 /path/to/plugin/scripts/adaptive.py models --table    # the choice per kind of work and difficulty
 python3 /path/to/plugin/scripts/adaptive.py models --update   # choose again from current data
 python3 /path/to/plugin/scripts/adaptive.py models --undo     # restore the previous choice
 ```
@@ -75,7 +80,12 @@ call and stores nothing. The line comes after your prompt, so cached context sta
 Questions, planning, commits and small edits get no line and stay in the session. For a
 document or a subject such as finance or legal, the line names the model that is enough in a
 new session, and the other client when it costs less than half. Inside a repository, that
-needs a clear subject and no word that suggests code. It is advice: your
+needs a clear subject and no word that suggests code.
+
+Difficulty is guessed from the prompt too: "a short memo" or "summarise" suggests simple work;
+negotiations, audits, forecasts or migrations suggest complex work, and win over the rest. The line also gives the
+choice for the other levels, so the session can correct a wrong guess. For lanes, pass
+`--difficulty simple|standard|complex`; it changes only automatic lanes. It is advice: your
 instructions win. Set `ARCH_ADVISOR_ROUTING=0` to turn it off.
 
 A correction resumes the lane's Codex thread instead of starting again. The runner prints
@@ -171,11 +181,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.10.0 and the
+Use the `installedPath` returned at installation. For version 1.11.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.10.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.11.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

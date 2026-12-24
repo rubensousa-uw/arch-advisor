@@ -519,6 +519,9 @@ def main():
         workspace = Path(args.cd).expanduser().resolve()
         if not workspace.is_dir():
             raise ConfigError(f"Workspace does not exist: {workspace}")
+        if getattr(args, "difficulty", None):
+            # The automatic choice depends on it; see autoselect.option.
+            os.environ["ARCH_ADVISOR_DIFFICULTY"] = args.difficulty
         config, sources = effective(workspace, args.context)
         if args.action == "show":
             show(config, sources, args.json)
