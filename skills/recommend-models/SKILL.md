@@ -16,10 +16,10 @@ efforts. Keep the static `/config` and session choices separate.
 
 Resolve `../../scripts/recommend.py` relative to this file. The helper needs
 Python 3.10+ and an AA API key. It checks `ARTIFICIAL_ANALYSIS_API_KEY` first, then
-macOS Keychain; reuse either without prompting. Never ask for a key in chat. The
-terminal prompts invisibly only when neither has one, and on macOS saves the key
-in Keychain after a successful AA fetch. Other platforms reuse the environment
-variable. Never put credentials in preference files or command-line arguments.
+macOS Keychain or, on other platforms, `~/.config/arch-advisor/aa-api-key`; reuse any without prompting. Never ask for a key in chat. The
+terminal prompts invisibly only when none has one, and on macOS saves the key
+in Keychain after a successful AA fetch. Other platforms save it to
+that file, readable only by the user. Never read or print the file. Never put credentials in preference files or command-line arguments.
 
 Ask which services the user has: Claude ✓/✗, Codex ✓/✗, OpenCode Go ✓/✗. Reuse
 answers already provided. OpenCode means Go here, not arbitrary connected API providers.

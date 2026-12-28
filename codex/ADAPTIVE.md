@@ -12,7 +12,8 @@ saved subscription profile, or tries Codex and Claude if no profile exists.
 It runs `codex debug models` and a Claude initialize control request in a
 temporary directory without sending a prompt. It stores model IDs and effort
 levels, refresh status, timestamps and matched AA metrics. It discards raw CLI
-responses. Calls to AA use `ARTIFICIAL_ANALYSIS_API_KEY` or macOS Keychain.
+responses. Calls to AA use `ARTIFICIAL_ANALYSIS_API_KEY`, macOS
+Keychain or, on other platforms, `~/.config/arch-advisor/aa-api-key`.
 The worker sends no personal history to AA. No background key prompt is needed.
 
 An exclusive lock and a 24-hour interval also cover failures. Missing keys or

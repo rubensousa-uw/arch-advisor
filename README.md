@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.15.1** at the
-repository root and **Codex 1.12.1** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.15.2** at the
+repository root and **Codex 1.12.2** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Codex **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -212,7 +212,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.15.1 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.15.2 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash
@@ -299,15 +299,18 @@ The selected access routes are the only saved settings. Lane and session models
 are never changed, and no inference calls are made.
 
 Create a free [AA API key](https://artificialanalysis.ai/api-key-management-redirect).
-The helper first uses `ARTIFICIAL_ANALYSIS_API_KEY`, then the macOS Keychain.
+The helper first uses `ARTIFICIAL_ANALYSIS_API_KEY`, then the macOS Keychain or,
+on other platforms, the file `~/.config/arch-advisor/aa-api-key`.
 It only prompts invisibly if neither has a key. On macOS, a prompted key is saved
 after a successful AA fetch under service `arch-advisor.artificial-analysis`,
 account `api-key`, and reused across both packages and future runs. It is never
 written to preferences or command-line arguments. If the Keychain is locked,
 unlock it; the helper reports the error rather than asking for the key again.
 To replace a saved key, delete that item in Keychain Access and rerun, or override
-it with the environment variable. Other platforms use the environment variable
-for reuse. For scripts or the conversational skill, supply access explicitly:
+it with the environment variable. On other platforms, a prompted key is saved to the
+file after a successful AA fetch, readable only by your user. Both packages use it, whatever
+terminal starts them. The file holds only the key, as plain text; the helper refuses it when
+other users can access it. To replace the key, delete the file and rerun. For scripts or the conversational skill, supply access explicitly:
 
 ```sh
 python3 scripts/recommend.py --providers claude codex opencode --json
