@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = ROOT / "config/defaults.json"
@@ -92,7 +93,7 @@ def project_config(config, data, context):
     return validate(merge(base, categories.get(context, {})))
 
 
-def effective(workspace, context=None):
+def effective(workspace, context=None, *, resolve=True):
     config, _ = load_user()
     sources = [str(DEFAULTS)]
     if user_path().exists():
@@ -106,6 +107,8 @@ def effective(workspace, context=None):
     for path in paths:
         config = project_config(config, read_json(path), context or os.environ.get("ARCH_ADVISOR_TASK_CLASS", "general"))
         sources.append(str(path))
+    if not resolve:
+        return config, sources
     for name, lane in config["lanes"].items():
         choices = {"-claude": lane["claude"], "": lane["codex"]} if name == "second-opinion" else {"": lane}
         for suffix, choice in choices.items():
@@ -292,17 +295,18 @@ def command(provider, model, effort, workspace, sandbox, final, resume=None):
     if provider == "codex":
         argv = ["codex", "exec", "--json", *(["--model", model] if model else []), "--sandbox", sandbox,
                 "-c", 'approval_policy="never"', "--skip-git-repo-check",
-                "--cd", str(workspace), "--output-last-message", str(final)]
+                "--cd", str(workspace), *(["--output-last-message", str(final)] if final else [])]
         if effort:
             argv += ["-c", f"model_reasoning_effort={effort}"]
         # Exec options must precede the resume subcommand, which rejects --sandbox and --cd.
         return argv + (["resume", resume] if resume else []) + ["-"]
     # Neither --allowedTools alone nor plan mode guarantees a read-only review.
     # Remove customizations/MCP and all built-in tools except file inspection.
+    write = sandbox == "workspace-write"
     argv = ["claude", "-p", *(["--model", model] if model else []), "--output-format", "json",
-            "--safe-mode", "--restricted", "--tools", "Read,Grep,Glob",
+            "--safe-mode", "--restricted", "--tools", "Read,Grep,Glob,Edit,Write" if write else "Read,Grep,Glob",
             "--allowedTools", "Read,Grep,Glob", "--strict-mcp-config",
-            "--mcp-config", '{"mcpServers":{}}', "--permission-mode", "dontAsk",
+            "--mcp-config", '{"mcpServers":{}}', "--permission-mode", "acceptEdits" if write else "dontAsk",
             "--permission-prompts", "none", "--no-session-persistence",
             "--disable-slash-commands", "--no-chrome"]
     if effort:
@@ -310,45 +314,84 @@ def command(provider, model, effort, workspace, sandbox, final, resume=None):
     return argv
 
 
-def stop_process(process):
-    if os.name == "posix":
+def execute(argv, workspace, prompt, timeout, *, env=None, stream=False, on_line=None):
+    from threading import Thread
+
+    def forward(sig):
+        if os.name != "posix":
+            process.terminate()
+            return
         try:
-            os.killpg(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
-    elif process.poll() is None:
-        process.terminate()
-    try:
-        return process.communicate(timeout=2)
-    except subprocess.TimeoutExpired:
-        if os.name == "posix":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            process.kill()
-        return process.communicate()
 
+    class Interrupted(BaseException):
+        pass
 
-def execute(argv, workspace, prompt, timeout):
+    def interrupt(sig, frame):
+        raise Interrupted(sig)
+
     try:
         process = subprocess.Popen(argv, cwd=workspace, stdin=subprocess.PIPE,
-                                   env={**os.environ, "ARCH_ADVISOR_NESTED": "1"},
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, start_new_session=(os.name == "posix"))
+                                   env={**os.environ, "ARCH_ADVISOR_NESTED": "1", **(env or {})},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError as error:
         return 127, "", str(error), "unavailable"
+
+    def deliver():
+        try:
+            with process.stdin as target:
+                target.write(prompt.encode() if isinstance(prompt, str) else prompt)
+        except BrokenPipeError:
+            pass
+
+    def drain(source, lines, target):
+        with source:
+            for raw in source:
+                line = raw.decode("utf-8", "replace")
+                lines.append(line)
+                if stream:
+                    target.write(line)
+                    target.flush()
+                    if on_line and target is sys.stdout:
+                        on_line(line)
+
+    output, errors = [], []
+    workers = [Thread(target=drain, args=(process.stdout, output, sys.stdout), daemon=True),
+               Thread(target=drain, args=(process.stderr, errors, sys.stderr), daemon=True),
+               Thread(target=deliver, daemon=True)]
+    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    status = "complete"
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
-        output, errors = process.communicate(prompt, timeout=timeout)
-        rc = process.returncode
-        return (128 - rc if rc < 0 else rc), output, errors, "complete" if rc == 0 else "provider-error"
-    except subprocess.TimeoutExpired:
-        output, errors = stop_process(process)
-        return 124, output, errors, "timeout"
-    except KeyboardInterrupt:
-        stop_process(process)
-        raise
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(None if deadline is None else max(0, deadline - time.monotonic()))
+        if any(worker.is_alive() for worker in workers):
+            raise subprocess.TimeoutExpired(argv, timeout)
+        rc = process.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+        rc = 128 - rc if rc < 0 else rc
+        status = "timeout" if rc in (124, 137) and stream else "provider-error" if rc else "complete"
+    except (subprocess.TimeoutExpired, Interrupted) as error:
+        sig = error.args[0] if isinstance(error, Interrupted) else signal.SIGTERM
+        forward(sig)
+        try:
+            process.wait(2)
+        except subprocess.TimeoutExpired:
+            forward(getattr(signal, "SIGKILL", signal.SIGTERM))
+            process.wait()
+        for worker in workers:
+            if worker.ident is not None:
+                worker.join(0.2)
+        if any(worker.is_alive() for worker in workers):
+            forward(getattr(signal, "SIGKILL", signal.SIGTERM))
+        rc, status = (128 + sig, "interrupted") if isinstance(error, Interrupted) else (124, "timeout")
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return rc, "".join(output), "".join(errors), status
 
 
 def first_choice(args, config, names, workspace):
@@ -361,114 +404,88 @@ def first_choice(args, config, names, workspace):
 
 
 def invocation(args, config, name, workspace, probe=False):
-    provider, model, effort, timeout = selection(config, name, getattr(args, "provider", None) if name == "second-opinion" else None, args.effort)
+    import adaptive
+    import fallback
+    import limits
+
+    requested = getattr(args, "provider", None) if name == "second-opinion" else None
+    provider, model, default, timeout = selection(config, name, requested)
+    effort = default if args.effort is None else None if args.effort == "inherit" else args.effort
+    configured_model = selection(effective(workspace, args.context, resolve=False)[0], name, requested)[1]
+    automatic = configured_model == AUTO and (args.effort is None or effort == default)
     resume = getattr(args, "resume", None)
-    if resume:
+    if resume and provider not in limits.exhausted():
         import threads
-        # Keep the thread's model and effort, so its context stays cached.
         model, effort = threads.settings(resume, workspace, None if args.effort in (None, "inherit") else args.effort)
-    elif model:
-        catalog.check(provider, model, effort)
-    else:
-        print(f"WARN: no automatic model choice yet; using the {provider} default model. Check `adaptive models`.", file=sys.stderr)
+    primary = fallback.Choice(provider, model, effort)
+    role = "second-opinion-claude" if name == "second-opinion" and provider == "claude" else name
     sandbox = "read-only" if name == "second-opinion" or probe else "workspace-write"
     with tempfile.TemporaryDirectory(prefix="arch-advisor-") as scratch:
         final = Path(scratch) / "final.txt"
-        argv = command(provider, model, effort, workspace, sandbox, final, resume)
-        print(f"COMMAND: {shlex.join(argv)}", flush=True)
-        print(f"WORKSPACE: {workspace}\nPROVIDER: {provider}\nMODEL_CONFIGURED: {model or 'client default'}\nEFFORT: {effort or 'inherit'}\nTIMEOUT_SECONDS: {timeout}", flush=True)
-        if args.dry_run:
+
+        def announce(choice, argv):
+            if choice.model is None and not resume:
+                print(f"WARN: no automatic model choice yet; using the {choice.provider} default model. Check `adaptive models`.", file=sys.stderr)
+            print(f"COMMAND: {shlex.join(argv)}", flush=True)
+            print(f"WORKSPACE: {workspace}\nPROVIDER: {choice.provider}\nMODEL_CONFIGURED: {choice.model or 'client default'}"
+                  f"\nEFFORT: {choice.effort or 'inherit'}\nTIMEOUT_SECONDS: {timeout}", flush=True)
+
+        prompt, level, inferred = "", args.difficulty, False
+        if not args.dry_run:
+            prompt = "Respond with exactly OK, without using tools." if probe else sys.stdin.read()
+            if not prompt.strip():
+                print("ARCH ADVISOR REPORT\nSTATUS: refused\nEXIT_CODE: 2\nREASON: Empty prompt")
+                return 2
+            if not probe:
+                from classification import difficulty
+                inferred = not args.difficulty and not os.getenv("ARCH_ADVISOR_DIFFICULTY")
+                level = difficulty(prompt[:2048].casefold(), name) if inferred else args.difficulty
+                if name == "second-opinion":
+                    prompt = ("Independent read-only consultation. Inspect the supplied evidence. "
+                              "Do not edit files, run builds/tests, perform external writes, change models "
+                              "or delegate. Use only read-only inspection. This invocation opts out of implementation/orchestration; "
+                              "other user/project constraints still apply. Return ship, fix-first or "
+                              "rethink, decisive risks, file:line findings and missing evidence, under "
+                              "300 words. Never claim tests you did not run.\n\nConsultation:\n" + prompt)
+                else:
+                    prompt = (("Correct your earlier work in this thread. Files may have changed since; read them again. "
+                               if resume else "Implement the supplied specification in this workspace. ") + "The caller "
+                              "coordinates verification and review. Do not delegate or invoke advisor "
+                              "or implementer lanes recursively. Respect user/project constraints. "
+                              "Report the changes and actual verification evidence.\n\nSpecification:\n" + prompt)
+
+        result = fallback.run(role, workspace, prompt, sandbox, final, timeout, primary=primary, automatic=automatic,
+                              resume=resume, probe=probe, dry=args.dry_run,
+                              explicit_effort=None if args.effort == "inherit" else args.effort,
+                              task_id=args.task_id, context=args.context, difficulty=level, inferred=inferred, announce=announce)
+        rc = result.code
+        if args.dry_run and not rc:
             print("STATUS: dry-run (no model invocation)")
             return 0
-        prompt = "Respond with exactly OK, without using tools." if probe else sys.stdin.read()
-        if not prompt.strip():
-            print("ARCH ADVISOR REPORT\nSTATUS: refused\nEXIT_CODE: 2\nREASON: Empty prompt")
-            return 2
-        if not probe:
-            from classification import difficulty
-            inferred = not args.difficulty and not os.getenv("ARCH_ADVISOR_DIFFICULTY")
-            level = difficulty(prompt[:2048].casefold(), name) if inferred else args.difficulty
-            if name == "second-opinion":
-                prompt = ("Independent read-only consultation. Inspect the supplied evidence. "
-                          "Do not edit files, run builds/tests, perform external writes, change models "
-                          "or delegate. Use only read-only inspection. This invocation opts out of implementation/orchestration; "
-                          "other user/project constraints still apply. Return ship, fix-first or "
-                          "rethink, decisive risks, file:line findings and missing evidence, under "
-                          "300 words. Never claim tests you did not run.\n\nConsultation:\n" + prompt)
-            else:
-                prompt = (("Correct your earlier work in this thread. Files may have changed since; read them again. "
-                           if resume else "Implement the supplied specification in this workspace. ") + "The caller "
-                          "coordinates verification and review. Do not delegate or invoke advisor "
-                          "or implementer lanes recursively. Respect user/project constraints. "
-                          "Report the changes and actual verification evidence.\n\nSpecification:\n" + prompt)
-        import time
-        import adaptive
-        # Read a resumed thread's earlier totals before this run adds to them.
-        measured = adaptive.Usage(resume)
-        started = time.monotonic()
-        try:
-            rc, output, errors, status = execute(argv, workspace, prompt, timeout)
-        except KeyboardInterrupt:
-            if not probe:
-                adaptive.collect(workspace, "codex", name, provider, model or "client-default", effort,
-                                 time.monotonic() - started, 130, adaptive.Usage(), args.task_id, args.context, level, inferred)
-            raise
-        duration = time.monotonic() - started
-        advice = ""
-        reported = []
-        if provider == "claude":
-            try:
-                result = json.loads(output)
-                if not isinstance(result, dict) or result.get("type") != "result":
-                    raise ValueError
-                usage = result.get("modelUsage", {})
-                if isinstance(usage, dict):
-                    reported = list(usage)
-                if rc == 0:
-                    if result.get("is_error") or result.get("subtype") != "success":
-                        rc, status = 1, "provider-error"
-                    elif isinstance(result.get("result"), str):
-                        advice = result["result"]
-            except (ValueError, TypeError):
-                if rc == 0:
-                    rc, status = 1, "refused"
-        elif rc == 0:
-            try:
-                advice = final.read_text(encoding="utf-8")
-            except OSError:
-                pass
-        thread = next(filter(None, map(adaptive.thread_id, output.splitlines())), None) if provider == "codex" else None
-        if rc == 0 and not advice.strip():
-            rc, status = 1, "refused"
-        if probe and rc == 0 and advice.strip() != "OK":
-            rc, status = 1, "probe-failed"
-        # A combined counter cannot be assigned to any one of multiple reported models.
-        if not probe and len(reported) <= 1:
-            if provider == "claude":
-                measured.feed(output, provider)
-            else:
-                for line in output.splitlines():
-                    measured.feed(line, provider)
-            adaptive.collect(workspace, "codex", name, provider, reported[0] if reported else model or "client-default", effort,
-                             duration, rc, measured, args.task_id, args.context, level, inferred)
-        print(f"ARCH ADVISOR REPORT\nLANE: {name}\nSTATUS: {status}\nEXIT_CODE: {rc}")
-        if thread and name != "second-opinion":
-            print(f"CODEX_THREAD_ID: {thread} (use run {name} --resume for corrections)")
-        if reported:
-            print(f"MODELS_REPORTED: {', '.join(reported)}")
-        if advice:
+        print(f"ARCH ADVISOR REPORT\nLANE: {name}\nSTATUS: {result.status}\nEXIT_CODE: {rc}")
+        if result.choice:
+            actual = result.choice
+            model = result.reported[0] if len(result.reported) == 1 else actual.model
+            print(f"LANE_PROVIDER: {actual.provider}\nLANE_MODEL: {model or 'client default'}\nLANE_EFFORT: {actual.effort or 'inherit'}")
+            if actual.provider == "codex" and name != "second-opinion":
+                thread = next(filter(None, map(adaptive.thread_id, result.output.splitlines())), None)
+                if thread:
+                    print(f"CODEX_THREAD_ID: {thread} (use run {name} --resume for corrections)")
+        if result.reported:
+            print(f"MODELS_REPORTED: {', '.join(result.reported)}")
+        if result.advice:
             print("ORIGINAL RESPONSE:")
-            sys.stdout.write(advice)
-            if not advice.endswith("\n"):
+            sys.stdout.write(result.advice)
+            if not result.advice.endswith("\n"):
                 print()
         if rc:
-            print("REASON: CLI failure, timeout, invalid/missing response or unsuccessful probe.")
-            if output:
+            print(f"REASON: {result.reason or 'CLI failure, timeout, invalid/missing response or unsuccessful probe.'}")
+            if result.output:
                 print("PROVIDER STDOUT:")
-                print(output.rstrip())
-            if errors:
+                print(result.output.rstrip())
+            if result.errors:
                 print("PROVIDER STDERR:", file=sys.stderr)
-                print(errors.rstrip(), file=sys.stderr)
+                print(result.errors.rstrip(), file=sys.stderr)
         return rc
 
 

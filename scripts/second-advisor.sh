@@ -25,11 +25,11 @@ WORKSPACE=$(CDPATH= cd -- "$WORKSPACE" && pwd)
 cd -- "$WORKSPACE"
 resolved=$("$script_dir/lane.sh" resolve 2nd-advisor) || fail unavailable "Cannot resolve 2nd-advisor lane"
 eval "$resolved"
+EXPLICIT=$EFFORT
 EFFORT=${EFFORT:-$LANE_DEFAULT_EFFORT}
 if [ -n "$EFFORT" ]; then
   validation=$("$script_dir/lane.sh" validate 2nd-advisor "$EFFORT" 2>&1) || fail unavailable "$validation" 4
 fi
-command -v codex >/dev/null 2>&1 || fail unavailable "codex not found on PATH"
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/arch-advisor.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -53,20 +53,34 @@ cat "$scratch/question" >> "$scratch/prompt"
 
 set -- "$script_dir/run-lane.sh" 2nd-advisor --sandbox read-only --cd "$WORKSPACE" \
   --output-last-message "$scratch/final"
-[ -z "$EFFORT" ] || set -- "$@" --effort "$EFFORT"
+[ -z "$EXPLICIT" ] || set -- "$@" --effort "$EXPLICIT"
 rc=0
-"$@" < "$scratch/prompt" > "$scratch/log" 2>&1 || rc=$?
-# Logs stay private except for the explicit operational timeout warning.
-sed -n '/^WARN:/p; /^ADAPTIVE_TASK_ID:/p' "$scratch/log" >&2
+"$@" < "$scratch/prompt" > "$scratch/output" 2> "$scratch/log" || rc=$?
+sed -n '/^WARN:/p; /^ADAPTIVE_TASK_ID:/p; /^LANE_RAN:/p; /^SUBSCRIPTION_EXHAUSTED:/p; /^PARTIAL_CHANGES:/p; /^REVIEWER_IS_WRITER:/p' "$scratch/log" >&2
+actual=$(sed -n 's/^LANE_RAN: //p' "$scratch/log" | tail -n 1)
+PROVIDER=codex
+if [ -n "$actual" ]; then
+  read -r PROVIDER LANE_MODEL tag EFFORT rest <<EOF
+$actual
+EOF
+fi
+[ "$EFFORT" != default ] || EFFORT=""
+[ "$LANE_MODEL" != client-default ] || LANE_MODEL=""
+title=$(printf '%s' "$PROVIDER" | tr '[:lower:]' '[:upper:]')
 if [ "$rc" -ne 0 ]; then
   status=unavailable
   [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || status=timeout
-  printf 'CODEX ADVISOR REPORT\nLANE: second-opinion (%s)\nSTATUS: %s\nREASON: codex exited %s\n' "${LANE_MODEL:-Codex default}" "$status" "$rc"
-  cat "$scratch/log"
+  reason=$(sed -n 's/^REASON: //p' "$scratch/log" | tail -n 1)
+  lane="second-opinion"
+  if [ -n "$actual" ]; then lane="$lane (${LANE_MODEL:-$PROVIDER default})"; else title=ARCH; fi
+  printf '%s ADVISOR REPORT\nLANE: %s\nSTATUS: %s\nREASON: %s\n' \
+    "$title" "$lane" "$status" "${reason:-$PROVIDER exited $rc}"
+  sed '/^WARN:/d; /^ADAPTIVE_TASK_ID:/d; /^LANE_RAN:/d; /^SUBSCRIPTION_EXHAUSTED:/d; /^PARTIAL_CHANGES:/d; /^REVIEWER_IS_WRITER:/d; /^REASON:/d' "$scratch/log"
+  cat "$scratch/output"
   exit "$rc"
 fi
-[ -s "$scratch/final" ] || fail refused "Codex returned no advice"
-printf 'CODEX ADVISOR REPORT\nLANE: second-opinion (%s, effort: %s)\nSTATUS: complete\n' \
-  "${LANE_MODEL:-Codex default}" "${EFFORT:-omitted — codex default}"
+[ -s "$scratch/final" ] || fail refused "$PROVIDER returned no advice"
+printf '%s ADVISOR REPORT\nLANE: second-opinion (%s, effort: %s)\nSTATUS: complete\n' \
+  "$title" "${LANE_MODEL:-$PROVIDER default}" "${EFFORT:-omitted — $PROVIDER default}"
 cat "$scratch/final"
 printf '\n'

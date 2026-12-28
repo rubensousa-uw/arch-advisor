@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 import autoselect
+import limits
 from classification import classify, difficulty, followup, normalized
 
 SECURITY = re.compile(r"\b(?:seguranca|security|vulnerab\w*|xss|csrf|ssrf|sql injection|autenticacao|authentication|"
@@ -131,12 +132,24 @@ def lane(host, workspace, role, level="standard"):
         context = os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
         if host == "codex":
             import advisor
-            _, model, effort, _ = advisor.selection(advisor.effective(workspace, context)[0], role)
+            provider, model, effort, _ = advisor.selection(advisor.effective(workspace, context)[0], role)
         else:
             import claude_config
             key = "2nd-advisor" if role == "second-opinion" else role
             entry = claude_config.effective(claude_config.config_path(workspace), key, workspace, context)["lanes"][key]
-            model, effort = entry["model"], entry["default_effort"]
+            provider, model, effort = "codex", entry["model"], entry["default_effort"]
+        blocked = limits.active()
+        if provider in blocked:
+            import fallback
+            automatic = (advisor.selection(advisor.effective(workspace, context, resolve=False)[0], role)[1] == autoselect.AUTO
+                         if host == "codex" else entry.get("_automatic", False))
+            key = "second-opinion-claude" if role == "second-opinion" and provider == "claude" else role
+            choices = fallback.plan(key, workspace, fallback.Choice(provider, model, effort), automatic, blocked)
+            until = limits.local_time(blocked[provider])
+            if choices:
+                choice = choices[0]
+                return f"{where} ({provider} is exhausted until {until}; {choice.provider} {choice.model}, effort {choice.effort or 'inherited'})"
+            return f"{where} ({provider} is exhausted until {until}; no available lane)"
         return f"{where} ({model or 'client default model'}, effort {effort or 'inherited'})"
     except (OSError, ValueError, KeyError, TypeError):
         return where
@@ -186,7 +199,7 @@ def hint(host, event):
             return None
         if task in autoselect.KINDS:
             level = depth(action)
-            enough = autoselect.advise(task, level, host)
+            enough = autoselect.advise(task, level, host, blocked=limits.exhausted())
             if not enough:
                 return None
             advice = (f"{level} {task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
