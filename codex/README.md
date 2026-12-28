@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.12.0
+# Arch Advisor for Codex — 1.12.1
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -93,6 +93,9 @@ an alternate. When the client running a lane reports that its limit is used up:
   the coordinating session runs the tests.
 - A model you saved yourself and a resumed thread never switch. They stop and say why.
 - Work in your own session cannot move by itself. The routing line names the client to open.
+
+OpenCode runs lanes from version 2.2.6, the first with `opencode run --archived`. Check
+`opencode --version`; an older version rejects the call.
 
 Temporary errors such as rate limits (HTTP 429) or overload do not count as exhausted. If a
 limit was recorded by mistake, run `adaptive.py models --available-again codex`. The plugin
@@ -209,11 +212,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.12.0 and the
+Use the `installedPath` returned at installation. For version 1.12.1 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.12.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.12.1/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

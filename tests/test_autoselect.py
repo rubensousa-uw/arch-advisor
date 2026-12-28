@@ -36,6 +36,7 @@ class Base(unittest.TestCase):
         self.work = Path(temporary.name).resolve()
         self.repo = self.work / "repo"
         (self.repo / ".git").mkdir(parents=True)
+        (self.repo / ".git/HEAD").touch()
         env = patch.dict(os.environ, ARCH_ADVISOR_STATE_DIR=str(self.work / "state"), CODEX_HOME=str(self.work / "codex"),
                          CLAUDE_CONFIG_DIR=str(self.work / "claude"), XDG_CONFIG_HOME=str(self.work / "profile"),
                          ARCH_ADVISOR_TELEMETRY="1", ARCH_ADVISOR_REFRESH="0", ARCH_ADVISOR_NESTED="0",
@@ -590,6 +591,18 @@ class RoutingTests(Base):
         autoselect.save(cache, "updated")
         self.assertIn("Codex with mid at effort high costs less than half", self.hint(prompt, cwd=str(self.work)))
         self.assertIn("mid at effort high is enough.", self.hint(prompt, "codex", cwd=str(self.work)))
+
+    def test_only_a_real_repository_counts(self):
+        nested = self.work / "outer/inner"
+        nested.mkdir(parents=True)
+        git = self.work / "outer/.git"
+        git.mkdir()
+        self.assertIsNone(self.hint("cria um evento", cwd=str(nested)))
+        (git / "HEAD").touch()
+        self.assertIn("implementer-routine", self.hint("cria um evento", cwd=str(nested)))
+        (nested / ".git").write_text("gitdir: elsewhere")
+        (git / "HEAD").unlink()
+        self.assertIn("implementer-routine", self.hint("cria um evento", cwd=str(nested)))
 
     def test_scope_opt_out_pasted_text_and_codex_names(self):
         self.assertIsNone(self.hint("cria um evento", cwd=str(self.work)))

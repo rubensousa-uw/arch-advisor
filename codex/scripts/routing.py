@@ -200,7 +200,8 @@ def hint(host, event):
         return (f"Arch Advisor subscriptions (keyword guess): if the user is saying which AI subscriptions they have, run "
                 f"`python3 {shlex.quote(str(Path(__file__).with_name('adaptive.py')))} models --subscriptions` followed by all of them "
                 "(claude, codex, opencode; ask if the full list is unclear), then show the resulting table.")
-    repository = any((folder / ".git").exists() for folder in (workspace, *workspace.parents))
+    # Worktrees and submodules have a .git file. An empty .git folder is not a repository.
+    repository = any((git := folder / ".git").is_file() or (git / "HEAD").is_file() for folder in (workspace, *workspace.parents))
     verdict, action, retry = followup(prompt)
     if repository and (retry or verdict == "rejected"):
         advice = ("correction → if a lane wrote this, send it back to the same lane with its CODEX_THREAD_ID, so its context "

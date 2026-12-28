@@ -1278,8 +1278,10 @@ def main(argv=None, default_host="codex"):
                     subscriptions = list(dict.fromkeys(args.subscriptions))
                     recommend.save_profile(recommend.profile_path(), subscriptions)
                     cache = catalog.read()
-                    if catalog.due(cache):
-                        cache = catalog.refresh(force=False)
+                    # The key may have been added after the daily check that missed it.
+                    keyless = cache.get("status", {}).get("aa") == "key_unavailable"
+                    if keyless or catalog.due(cache):
+                        cache = catalog.refresh(force=keyless, available=cache.get("available"))
                     aa = cache.get("status", {}).get("aa")
                     if aa != "ok" or cache.get("refresh_status") == "busy" or not catalog.eligible(cache):
                         atomic_write(autoselect.pending_path(), json.dumps(sorted(subscriptions)).encode())

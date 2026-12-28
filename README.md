@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.15.0** at the
-repository root and **Codex 1.12.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.15.1** at the
+repository root and **Codex 1.12.1** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Codex **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -101,6 +101,9 @@ an alternate. When the client running a lane reports that its limit is used up:
   the coordinating session runs the tests.
 - A model you saved yourself and a resumed thread never switch. They stop and say why.
 - Work in your own session cannot move by itself. The routing line names the client to open.
+
+OpenCode runs lanes from version 2.2.6, the first with `opencode run --archived`. Check
+`opencode --version`; an older version rejects the call.
 
 Temporary errors such as rate limits (HTTP 429) or overload do not count as exhausted. If a
 limit was recorded by mistake, run `adaptive.py models --available-again codex`. The plugin
@@ -209,7 +212,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.15.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.15.1 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash

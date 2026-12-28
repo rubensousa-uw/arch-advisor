@@ -263,6 +263,17 @@ class SubscriptionCommand(f.Base):
         self.assertEqual(autoselect.load()["alternates"]["routine"][1]["provider"], "opencode")
         self.assertFalse(autoselect.pending_path().exists())
 
+    def test_key_added_after_the_daily_check_is_used_at_once(self):
+        r.save_profile(r.profile_path(), ALL)
+        available = {"claude": ["claude-opus-9"], "codex": ["writer"], "opencode": ["go"]}
+        with patch.object(r, "api_key", side_effect=r.RecommendationError("no key")):
+            catalog.refresh(available=available)
+            self.assertIn("Add an Artificial Analysis key", self.models(*ALL)[1])
+        status, text = self.models(*ALL)
+        self.assertEqual(status, 0)
+        self.assertIn("In OpenCode Go", text)
+        self.assertEqual(catalog.read()["available"], available)
+
     def test_single_subscription_and_invalid_provider(self):
         status, text = self.models("opencode")
         self.assertEqual(status, 0)
