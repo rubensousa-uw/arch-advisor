@@ -111,9 +111,28 @@ def read_json(path):
         raise RecommendationError(f"Cannot read valid JSON from {path}") from None
 
 
-def keychain_key(value=None):
-    if sys.platform != "darwin":
+def key_file(value=None):
+    path = profile_path().with_name("aa-api-key")
+    try:
+        if value is not None:
+            account.atomic_write(path, value.encode() + b"\n")
+            return ""
+        if os.name == "posix" and path.stat().st_mode & 0o077:
+            raise RecommendationError(f"Other users can access {path}; run: chmod 600 {path}")
+        key = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
         return ""
+    except (OSError, UnicodeError):
+        raise RecommendationError(f"Cannot access {path}; set ARTIFICIAL_ANALYSIS_API_KEY") from None
+    if not re.fullmatch(r"[!-~]*", key) or key.startswith("ARTIFICIAL_ANALYSIS_API_KEY"):
+        raise RecommendationError(f"{path} must contain only the key, without a variable name")
+    return key
+
+
+def keychain_key(value=None):
+    """Read or save the key: macOS Keychain, or a file only the user can read on other platforms."""
+    if sys.platform != "darwin":
+        return key_file(value)
     try:
         if value is None:
             result = subprocess.run(["/usr/bin/security", "find-generic-password", "-a", "api-key",
@@ -136,11 +155,11 @@ def api_key(interactive):
     key = os.environ.get("ARTIFICIAL_ANALYSIS_API_KEY", "").strip() or keychain_key()
     prompted = False
     if not key and interactive:
-        storage = "saved to macOS Keychain after validation" if sys.platform == "darwin" else "not saved; use ARTIFICIAL_ANALYSIS_API_KEY to reuse"
+        storage = f"saved to {'macOS Keychain' if sys.platform == 'darwin' else profile_path().with_name('aa-api-key')} after validation"
         key = getpass.getpass(f"AA API key (hidden; {storage}): ").strip()
         prompted = True
     if not key:
-        raise RecommendationError("Set ARTIFICIAL_ANALYSIS_API_KEY; create a key at https://artificialanalysis.ai/api-key-management-redirect")
+        raise RecommendationError("Run `recommend` in a terminal to save a key, or set ARTIFICIAL_ANALYSIS_API_KEY; create a key at https://artificialanalysis.ai/api-key-management-redirect")
     return key, prompted
 
 

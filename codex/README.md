@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.12.1
+# Arch Advisor for Codex — 1.12.2
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -212,11 +212,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.12.1 and the
+Use the `installedPath` returned at installation. For version 1.12.2 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.12.1/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.12.2/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 
@@ -262,13 +262,16 @@ routing guidance. No inference is used and no lane or
 session model is changed. Recommendations are independent of pending menu edits.
 
 This optional feature needs a free [AA API key](https://artificialanalysis.ai/api-key-management-redirect).
-The helper checks `ARTIFICIAL_ANALYSIS_API_KEY`, then macOS Keychain, and prompts
+The helper checks `ARTIFICIAL_ANALYSIS_API_KEY`, then macOS Keychain or, on other
+platforms, the file `~/.config/arch-advisor/aa-api-key`, and prompts
 invisibly only if neither has a key. On macOS, a prompted key is saved after a
 successful AA fetch and reused by both packages (service
 `arch-advisor.artificial-analysis`, account `api-key`). Keys never enter preferences
 or process arguments. Unlock a locked Keychain; to replace a key, delete that item
-in Keychain Access and rerun, or override with the environment variable. Other
-platforms use the environment variable for reuse. Noninteractive usage:
+in Keychain Access and rerun, or override with the environment variable. On other
+platforms, a prompted key is saved to the file after a successful AA fetch, readable only by
+your user. The file holds only the key, as plain text; the helper refuses it when other users
+can access it. To replace the key, delete the file and rerun. Noninteractive usage:
 
 ```sh
 python3 "$ADVISOR_RUNNER" recommend --providers claude codex opencode --json

@@ -530,9 +530,36 @@ class RecommendationTests(unittest.TestCase):
             with self.assertRaises(recommend.RecommendationError) as error:
                 recommend.keychain_key()
             self.assertNotIn("secret", str(error.exception))
-        with patch.object(sys, "platform", "linux"), patch.object(subprocess, "run") as run:
-            self.assertEqual(recommend.keychain_key(), "")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_key_file_outside_macos_is_private_and_never_leaks(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "platform", "linux"), \
+             patch.object(subprocess, "run") as run, patch.object(recommend.getpass, "getpass") as prompt, \
+             patch.dict(os.environ, XDG_CONFIG_HOME=directory, ARTIFICIAL_ANALYSIS_API_KEY=""):
+            path = Path(directory) / "arch-advisor/aa-api-key"
+            with self.assertRaises(recommend.RecommendationError):
+                recommend.api_key(False)
+            recommend.keychain_key("private-aa-key")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(recommend.api_key(True), ("private-aa-key", False))
+            with patch.dict(os.environ, ARTIFICIAL_ANALYSIS_API_KEY="env-key"):
+                self.assertEqual(recommend.api_key(False), ("env-key", False))
+            path.chmod(0o640)
+            with self.assertRaisesRegex(recommend.RecommendationError, "chmod 600") as error:
+                recommend.api_key(True)
+            self.assertNotIn("private-aa-key", str(error.exception))
+            path.chmod(0o600)
+            for content in (b"export ARTIFICIAL_ANALYSIS_API_KEY=private-aa-key", b"ARTIFICIAL_ANALYSIS_API_KEY=private-aa-key",
+                            b"private-aa-key\nsecond", b"private-aa-key\xff"):
+                path.write_bytes(content)
+                with self.subTest(content=content), self.assertRaises(recommend.RecommendationError) as error:
+                    recommend.api_key(True)
+                self.assertNotIn("private-aa-key", str(error.exception))
+            path.write_text("\n")
+            with self.assertRaises(recommend.RecommendationError):
+                recommend.api_key(False)
             run.assert_not_called()
+            prompt.assert_not_called()
 
     def test_failed_aa_request_does_not_store_prompted_key(self):
         with patch.object(recommend, "api_key", return_value=("secret", True)), \
