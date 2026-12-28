@@ -46,7 +46,9 @@ Return the helper's report and Codex verdict faithfully, including findings and
 missing evidence. If it exits nonzero, returns no advice, or the model declines
 the review, preserve that status/reason and tell the architect the review is
 incomplete. An unchanged diff is expected for advice and is never a refusal.
-Never supply your own substitute verdict when Codex is unavailable. The Claude session
+If the Codex subscription is exhausted, the helper itself asks the next one and its report header names the model that
+answered. Repeat any `SUBSCRIPTION_EXHAUSTED`, `LANE_RAN` and `REVIEWER_IS_WRITER: yes` line; the last one means the
+reviewer also wrote the code, so its approval is weak evidence. Never supply your own substitute verdict when no model answered. The Claude session
 checks your findings against the evidence and owns all fixes.
 
 Include the exact `ADAPTIVE_TASK_ID` from the runner in the report to the coordinator so it can record the independently checked outcome.

@@ -74,7 +74,7 @@ Deciding rule: how much does the outcome depend on judgment the spec can't captu
 
 The implementation lanes are the cross-vendor half of the pattern: their output comes from a non-Anthropic family, so the Claude architect's verification and the advisor review are genuine cross-vendor checks, not same-family self-review. That property depends on the config — if you re-point a lane at a Claude model, you have thrown it away, and the doctrine below no longer buys what it claims.
 
-If a lane returns `unavailable` or `timeout`, say so explicitly in your report and decide: re-route to another codex lane, or keep the piece with the architect. Never quietly absorb the substitution or the cost change. Every lane fails loudly on a missing or unauthenticated codex CLI, on an unresolvable lane config, and on a spent usage quota — there is no Claude fallback inside a lane by design.
+If a lane returns `unavailable` or `timeout`, say so explicitly in your report and decide: re-route to another codex lane, or keep the piece with the architect. Never quietly absorb the substitution or the cost change. A lane fails loudly on a missing or unauthenticated CLI and on an unresolvable config. A spent subscription is different: the runner continues with the next one the user has, and the report's `LANE` and `SUBSCRIPTIONS` lines name what ran. Tell the user when that happens. If the writer was Claude or marked below the quality floor, check the diff more closely, because the cross-vendor check above no longer holds. Exit 75 means nothing suitable is left: say until when, and keep the piece here or wait.
 
 ## Choosing the reasoning effort
 

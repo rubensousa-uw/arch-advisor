@@ -21,7 +21,9 @@ QUESTION
 A task-specific `--effort high` overrides the saved effort. `--effort inherit`
 omits the provider's effort flag. `--provider claude` or `--provider codex`
 overrides the selected provider for this call only when the user requests it.
-Never silently switch providers, models or efforts after an error.
+Never silently switch providers, models or efforts after an error. When the subscription is
+exhausted the runner itself asks the next one; name the model from `LANE_MODEL`, and say so if
+it prints `REVIEWER_IS_WRITER: yes`.
 
 The Codex path uses a read-only sandbox. The Claude path uses safe/restricted
 mode with only Read, Grep and Glob; shell, write, delegation, browser, skills,

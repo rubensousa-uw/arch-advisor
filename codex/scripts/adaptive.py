@@ -24,6 +24,7 @@ import catalog
 import claude_config
 from catalog import EFFORTS, atomic_write, state_dir
 import comparisons
+import limits
 import threads
 from evidence import SIGNALS, STATUSES
 from classification import DIFFICULTIES, difficulty as infer_difficulty
@@ -193,6 +194,16 @@ class Usage:
                 self.add("tokens", usage.get("input_tokens"), usage.get("output_tokens"),
                          usage.get("cache_read_input_tokens"), usage.get("cache_creation_input_tokens"))
                 self.add("api_cost_usd", event.get("total_cost_usd"))
+            elif provider == "opencode" and event.get("type") == "step_finish":
+                tokens = limits.object_or_empty(limits.object_or_empty(event.get("part")).get("tokens"))
+                if tokens:
+                    cache = limits.object_or_empty(tokens.get("cache"))
+                    self.add("input_tokens", tokens.get("input"))
+                    self.add("output_tokens", tokens.get("output"))
+                    self.add("cache_read_tokens", cache.get("read", 0))
+                    self.add("cache_write_tokens", cache.get("write", 0))
+                    self.add("tokens", tokens.get("input"), tokens.get("output"), tokens.get("reasoning", 0),
+                             cache.get("read", 0), cache.get("write", 0))
             elif provider == "opencode" and isinstance(usage, dict):
                 # Import a terminal inference usage event, not every stream delta.
                 details = usage.get("opencode", {})
@@ -256,6 +267,8 @@ def thread_id(line):
 
 
 def capture(args):
+    if args.fallback:
+        return capture_lane(args)
     argv = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not argv:
         raise AdaptiveError("capture requires a command after --")
@@ -305,6 +318,48 @@ def capture(args):
     collect(args.cd, args.host, args.role, args.provider, args.model, args.effort,
             time.monotonic() - started, code, usage, args.task_id, args.context, args.difficulty, inferred)
     return code
+
+
+def capture_lane(args):
+    import fallback
+
+    role = fallback.base_role(args.role)
+    key = "2nd-advisor" if role == "second-opinion" else role
+    workspace = args.cd
+    context = args.context or os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
+    raw = claude_config.categories(claude_config.base_config(claude_config.config_path(workspace), key, workspace),
+                                  workspace, context)
+    automatic = raw["lanes"][key].get("model") == autoselect.AUTO
+    model, effort = args.model or None, args.effort
+    if args.resume and args.provider not in limits.exhausted():
+        try:
+            model, effort = threads.settings(args.resume, workspace, args.explicit_effort)
+        except (threads.ThreadError, OSError) as error:
+            raise AdaptiveError(str(error)) from None
+    primary = fallback.Choice(args.provider, model, effort)
+    # smoke.sh marks its read-only probe with telemetry disabled and a private arch-smoke directory.
+    probe = (os.getenv("ARCH_ADVISOR_TELEMETRY") == "0" and args.fallback == "read-only"
+             and args.final is not None and args.final.parent.name.startswith("arch-smoke."))
+    data = b"" if args.dry_run else sys.stdin.buffer.read()
+    inferred = not args.difficulty and not os.getenv("ARCH_ADVISOR_DIFFICULTY")
+    level = infer_difficulty(data[:2048].decode("utf-8", "ignore").casefold(), role) if inferred else args.difficulty
+
+    def announce(choice, argv):
+        if not choice.model and not args.resume:
+            print(f"WARN: no automatic model choice yet; using your {choice.provider.capitalize()} default model. Check scripts/adaptive.py models.", file=sys.stderr)
+        if args.dry_run:
+            print(f"DRY lane={args.role} provider={choice.provider} model={choice.model or '<codex default>'} "
+                  f"effort={choice.effort or '<codex default>'} sandbox={args.fallback} workspace={workspace}")
+
+    result = fallback.run(role, workspace, data, args.fallback, args.final, args.timeout, primary=primary,
+                          automatic=automatic, resume=args.resume, probe=probe, dry=args.dry_run, stream=True,
+                          explicit_effort=args.explicit_effort, host=args.host, task_id=args.task_id,
+                          context=args.context, difficulty=level, inferred=inferred, announce=announce)
+    if result.reason:
+        print(f"REASON: {result.reason}", file=sys.stderr)
+    if result.code == 0 and result.choice and result.choice.provider != "codex" and not args.final and result.advice:
+        print(result.advice)
+    return result.code
 
 
 def option(row):
@@ -1139,6 +1194,11 @@ def build_parser(default_host):
     capture_parser.add_argument("--context")
     capture_parser.add_argument("--classify-stdin", action="store_true", help=argparse.SUPPRESS)
     capture_parser.add_argument("--difficulty", choices=DIFFICULTIES)
+    capture_parser.add_argument("--fallback", choices=("read-only", "workspace-write"), help=argparse.SUPPRESS)
+    capture_parser.add_argument("--final", type=Path, help=argparse.SUPPRESS)
+    capture_parser.add_argument("--timeout", type=int, help=argparse.SUPPRESS)
+    capture_parser.add_argument("--dry-run", action="store_true", help=argparse.SUPPRESS)
+    capture_parser.add_argument("--explicit-effort", help=argparse.SUPPRESS)
     capture_parser.add_argument("command", nargs=argparse.REMAINDER)
     importer = sub.add_parser("record", help="Import one normalized observation; no prompts or responses")
     importer.add_argument("file", type=Path)
@@ -1149,10 +1209,14 @@ def build_parser(default_host):
     health = sub.add_parser("doctor", help="Read hook health and coverage for both hosts without creating history")
     health.add_argument("--inspect", action="store_true", help="Ask installed clients for Codex hook trust and Claude login status")
     sub.add_parser("catalog", help="Show cached models, efforts and benchmark status")
+    import recommend
     models = sub.add_parser("models", help="Show the automatic model choice and any newer suggestion")
     models.add_argument("--update", action="store_true", help="Choose again from current data, for every project")
     models.add_argument("--table", action="store_true", help="Show the choice per kind of work as a table")
-    models.add_argument("--undo", action="store_true", help="Restore the choice before the last update")
+    selection = models.add_mutually_exclusive_group()
+    selection.add_argument("--undo", action="store_true", help="Restore the choice before the last update")
+    selection.add_argument("--subscriptions", nargs="+", choices=recommend.PROVIDERS, help="Save subscriptions and update the choices")
+    selection.add_argument("--available-again", choices=PROVIDERS, help="Clear a recorded subscription limit")
     sub.add_parser("refresh", help="Refresh client and AA data without inference").add_argument("--available", type=Path)
     if default_host == "claude":
         sub.add_parser("configure", help="Choose a project model and effort").add_argument("--context", default="general")
@@ -1203,12 +1267,35 @@ def main(argv=None, default_host="codex"):
         elif args.action == "catalog":
             value = catalog.read()
         elif args.action == "models":
+            if args.available_again:
+                limits.clear(args.available_again)
+                if not args.table:
+                    print(f"{args.available_again} marked available.")
+                    return 0
             try:
-                value = autoselect.undo() if args.undo else autoselect.update() if args.update else autoselect.load()
+                if args.subscriptions:
+                    import recommend
+                    subscriptions = list(dict.fromkeys(args.subscriptions))
+                    recommend.save_profile(recommend.profile_path(), subscriptions)
+                    cache = catalog.read()
+                    if catalog.due(cache):
+                        cache = catalog.refresh(force=False)
+                    aa = cache.get("status", {}).get("aa")
+                    if aa != "ok" or cache.get("refresh_status") == "busy" or not catalog.eligible(cache):
+                        atomic_write(autoselect.pending_path(), json.dumps(sorted(subscriptions)).encode())
+                        print("Subscriptions saved. " + (
+                            "Add an Artificial Analysis key with `recommend` so models can be chosen." if aa == "key_unavailable"
+                            else "The model choice will be updated at the next daily check."))
+                        return 0
+                    value = autoselect.update(cache)
+                else:
+                    value = autoselect.undo() if args.undo else autoselect.update() if args.update else autoselect.selection()
             except ValueError as error:
                 raise AdaptiveError(str(error)) from None
-            if args.table:
+            if args.table or args.subscriptions:
                 print(autoselect.table())
+                for provider, until in limits.active().items():
+                    print(f"{provider} is exhausted until {limits.local_time(until)}")
                 return 0
             value = dict(value, suggested=autoselect.changes(catalog.read()))
         elif args.action == "refresh":

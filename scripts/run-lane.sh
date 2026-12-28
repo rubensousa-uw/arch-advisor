@@ -45,45 +45,18 @@ if resolved=$(ARCH_ADVISOR_REFRESH=$REFRESH "$script_dir/lane.sh" resolve "$LANE
 else
   rc=$?; exit "$rc"
 fi
-# Task effort wins over the saved lane default; omission inherits Codex only
-# when neither exists. Both configured and explicit values must be declared.
-if [ -n "$RESUME" ]; then
-  set -- "$RESUME" --cd "$WORKSPACE"
-  [ -z "$EFFORT" ] || set -- "$@" --effort "$EFFORT"
-  if thread=$(python3 "$script_dir/../codex/scripts/threads.py" "$@"); then eval "$thread"; else rc=$?; exit "$rc"; fi
-else
-  EFFORT=${EFFORT:-$LANE_DEFAULT_EFFORT}
-fi
+EXPLICIT=$EFFORT
+EFFORT=${EFFORT:-$LANE_DEFAULT_EFFORT}
 if [ -n "$EFFORT" ] && [ -z "$RESUME" ]; then
   # Resolving already made any first choice this run needs.
   if ARCH_ADVISOR_REFRESH=0 "$script_dir/lane.sh" validate "$LANE" "$EFFORT"; then :; else rc=$?; exit "$rc"; fi
 fi
 case "$LANE_TIMEOUT" in ""|*[!0-9]*) die "Lane timeout must be a positive integer" 3 ;; esac
 [ "$LANE_TIMEOUT" -gt 0 ] || die "Lane timeout must be positive" 3
-[ -n "$LANE_MODEL" ] || printf 'WARN: no automatic model choice yet; using your Codex default model. Check scripts/adaptive.py models.\n' >&2
-set -- codex exec --json --sandbox "$SANDBOX" \
-  -c 'approval_policy="never"' --skip-git-repo-check --cd "$WORKSPACE"
-[ -z "$LANE_MODEL" ] || set -- "$@" --model "$LANE_MODEL"
-[ -z "$FINAL" ] || set -- "$@" --output-last-message "$FINAL"
-[ -z "$EFFORT" ] || set -- "$@" -c "model_reasoning_effort=$EFFORT"
-# Exec options must precede the resume subcommand, which rejects --sandbox and --cd.
-[ -z "$RESUME" ] || set -- "$@" resume "$RESUME"
-set -- "$@" -
-T=$(command -v gtimeout || command -v timeout || true)
-if [ -n "$T" ]; then
-  set -- "$T" "$LANE_TIMEOUT" "$@"
-else
-  printf 'WARN: no timeout binary; invocation has no wall-clock cap.\n' >&2
-fi
-if [ "$DRY" = 1 ]; then
-  printf 'DRY lane=%s model=%s effort=%s sandbox=%s workspace=%s\n' \
-    "$LANE" "${LANE_MODEL:-<codex default>}" "${EFFORT:-<codex default>}" "$SANDBOX" "$WORKSPACE"
-  exit 0
-fi
-command -v codex >/dev/null 2>&1 || die "codex not found on PATH" 3
-# Preserve every Codex/timeout exit status, including 124 for timeouts.
-[ -z "$EFFORT" ] || set -- --effort "$EFFORT" -- "$@"
-[ -n "$EFFORT" ] || set -- -- "$@"
-[ -z "$RESUME" ] || set -- --resume "$RESUME" "$@"
-exec python3 "$script_dir/adaptive.py" --cd "$WORKSPACE" capture \
-  --classify-stdin --role "$LANE" --provider codex --model "${LANE_MODEL:-client-default}" "$@"
+set -- --fallback "$SANDBOX" --timeout "$LANE_TIMEOUT" --model "$LANE_MODEL"
+[ -z "$EFFORT" ] || set -- "$@" --effort "$EFFORT"
+[ -z "$EXPLICIT" ] || set -- "$@" --explicit-effort "$EXPLICIT"
+[ -z "$RESUME" ] || set -- "$@" --resume "$RESUME"
+[ -z "$FINAL" ] || set -- "$@" --final "$FINAL"
+[ "$DRY" = 0 ] || set -- "$@" --dry-run
+exec python3 "$script_dir/adaptive.py" --cd "$WORKSPACE" capture --role "$LANE" --provider codex "$@"

@@ -595,6 +595,12 @@ class RoutingTests(Base):
         self.assertIsNone(self.hint("cria um evento", cwd=str(self.work)))
         self.assertIsNone(self.hint('<pasted_content id="1">\nfix the bug\n</pasted_content id="1">\nobrigado'))
         self.assertIsNone(self.hint("fix the bug", agent_id="x"))
+        for prompt in ("Tenho estas subscrições: Claude Max, Codex e OpenCode Go", "I cancelled my ChatGPT subscription",
+                       "tenho estas subscrições:\n- Claude Max\n- OpenCode Go",
+                       "I have Claude, Codex and OpenCode Go", "tenho o Claude Max e o Codex"):
+            self.assertIn("models --subscriptions", self.hint(prompt))
+        for prompt in ("tenho de ler o artigo sobre subscrições do Claude", "o que é a subscrição do Codex?", "tenho o Claude aberto"):
+            self.assertNotIn("models --subscriptions", self.hint(prompt) or "")
         self.assertIn("`advisor.py run routine` (client default model", self.hint("fix the bug", host="codex"))
         with patch.dict(os.environ, ARCH_ADVISOR_ROUTING="0"):
             self.assertIsNone(self.hint("fix the bug"))

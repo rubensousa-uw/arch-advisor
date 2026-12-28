@@ -1,6 +1,6 @@
 ---
 name: adaptive-models
-description: Compare locally measured model usage and verified outcomes, show personal Pareto suggestions for active subscriptions, and accept or reject model changes, including newer models suggested for the automatic lanes. Use when the user asks to learn from their usage, inspect evidence, update the lane models or manage auto-adjust.
+description: Compare locally measured model usage and verified outcomes, show personal Pareto suggestions for active subscriptions, and accept or reject model changes, including newer models suggested for the automatic lanes. Use when the user says which AI subscriptions they have or cancelled, or that one ran out, or asks to learn from their usage, inspect evidence, update the lane models or manage auto-adjust.
 ---
 
 Use `python3 ../../scripts/adaptive.py --cd PROJECT report` (resolve the path
@@ -10,6 +10,9 @@ model-specific effort lists and `refresh` for an explicit update without inferen
 Use `models` for the automatic lane choice, shared by every project, and its `suggested`
 changes. `models --table` lists the choice per kind of work and difficulty. Show each role's old and new model, effort, score and cost. Run `models --update`
 only when the user accepts, and `models --undo` to go back. Never edit `selection.json`.
+When the user says which subscriptions they have, run `models --subscriptions` with the full list
+(`claude`, `codex`, `opencode`) and show the table. `models --available-again CLIENT` clears a limit
+recorded by mistake.
 Give verified local recommendations priority. Label AA-only proposals as trials,
 include the ID, route, sample counts and unknown local gains. Only an explicit
 decision authorizes `accept ID` or `reject ID` through the same helper.

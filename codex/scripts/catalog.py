@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -48,9 +49,17 @@ def valid_id(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}", value))
 
 
+def opencode_path():
+    return str(Path.home() / ".opencode/bin/opencode")
+
+
 def discover(provider):
+    import recommend as r
     if provider == "codex":
         argv = ["codex", "debug", "models"]
+        stdin = ""
+    elif provider == "opencode":
+        argv = [shutil.which(provider) or opencode_path(), "models"]
         stdin = ""
     else:
         argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -62,6 +71,16 @@ def discover(provider):
     with tempfile.TemporaryDirectory() as work:
         result = subprocess.run(argv, cwd=work, input=stdin, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, timeout=15, check=True)
+    if provider == "opencode":
+        published = r.fetch_json(r.CATALOG_URL)["opencode-go"]["models"]
+        ids = {line.strip().removeprefix("opencode-go/") for line in result.stdout.splitlines()
+               if line.strip().startswith("opencode-go/")}
+        models = {model: r.catalog_details(published[model])["efforts"] or [] for model in sorted(ids)
+                  if valid_id(model) and "contributor" not in model.lower() and isinstance(published.get(model), dict)
+                  and published[model].get("status") not in ("deprecated", "alpha")}
+        if not models:
+            raise ValueError("No account models")
+        return models, []
     if provider == "codex":
         rows = json.loads(result.stdout)["models"]
     else:
@@ -135,12 +154,22 @@ def check(provider, model, effort, cache=None):
 
 
 def outdated(cache):
-    """True when another version of this package stored the benchmark. Indexes AA does not publish never count."""
+    """True when the benchmark uses an older policy or a different set of subscriptions."""
+    import recommend as r
     benchmark = cache.get("benchmark", {})
     thresholds = benchmark.get("thresholds", {})
-    return cache.get("status", {}).get("aa") == "ok" and (
-        benchmark.get("schema") != SCHEMA or benchmark.get("levels") != LEVELS or any(
-        thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items()))
+    if cache.get("status", {}).get("aa") != "ok":
+        return False
+    try:
+        providers = sorted(profile())
+    except (ValueError, KeyError, TypeError, r.RecommendationError):
+        return True
+    # Older benchmarks did not discover OpenCode, even if it appeared in the profile.
+    saved = benchmark.get("providers")
+    if saved is None:
+        saved = sorted(set(cache.get("providers", ("codex", "claude"))) - {"opencode"})
+    return saved != providers or benchmark.get("schema") != SCHEMA or benchmark.get("levels") != LEVELS or any(
+        thresholds.get(role, {}).get("min_percentile") != floor for role, floor in FLOORS.items())
 
 
 def due(cache):
@@ -176,18 +205,18 @@ def coding(entries, previous):
                         if role.removesuffix("-simple").removesuffix("-complex") in CODE_ROLES})
 
 
+def allowed(available, provider, model):
+    return available is None or (provider == "opencode" and provider not in available) or model in available.get(provider, [])
+
+
 def benchmark(key, accounts, providers, available, previous=None):
     import recommend as r
     data = r.load_aa(key)
     thresholds, population = r.quality_thresholds(data, {**r.MIN_PERCENTILES, **LEVELS})
     entries = []
     for provider in providers:
-        if provider == "opencode":
-            if available and available.get(provider):
-                entries.extend(r.available_models(r.fetch_json(r.CATALOG_URL), [provider], available)[0])
-            continue
         for model in accounts.get(provider, {}).get("models", {}):
-            if available is None or model in available.get(provider, []):
+            if allowed(available, provider, model):
                 entries.append(dict(provider=provider, model_id=model, keys={r.normalized(model)}, coding_keys={r.normalized(model)}))
     candidates, _, _ = r.candidates(data["data"], entries)
     if not candidates:
@@ -209,14 +238,15 @@ def benchmark(key, accounts, providers, available, previous=None):
         for access in item["access"]:
             provider, model = access["provider"], access["model_id"]
             supported = accounts.get(provider, {}).get("models", {}).get(model, [])
-            if provider != "opencode" and (effort not in supported if effort else supported):
+            if effort not in supported if effort else supported:
                 continue
-            rows.append(dict(option=dict(provider=provider, model=model, effort=effort), **{kind: found.get(item["id"]) for kind, found in scores.items()},
+            rows.append(dict(option=dict(provider=provider, model=model, effort=effort),
+                             **{kind: found.get(item["id"]) for kind, found in scores.items()},
                              intelligence=item["intelligence"], cost_per_task_usd=item["cost_per_task_usd"]))
     if not rows:
         raise ValueError("No supported effort matches")
-    return dict(schema=SCHEMA, levels=LEVELS, coding=coding(entries, previous), rows=rows, thresholds=thresholds, population=population, source=r.SOURCE,
-                version=data["intelligence_index_version"], updated=time.time())
+    return dict(schema=SCHEMA, levels=LEVELS, providers=sorted(providers), coding=coding(entries, previous), rows=rows,
+                thresholds=thresholds, population=population, source=r.SOURCE, version=data["intelligence_index_version"], updated=time.time())
 
 
 def profile():
@@ -265,21 +295,19 @@ def refresh(force=True, available=None):
         status["aa"] = "refreshing"
         save()
         for provider in providers:
-            if provider == "opencode":
-                continue
             old = accounts.get(provider, {})
             try:
                 models, hidden = discover(provider)
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, r.RecommendationError):
                 status[provider] = "unavailable"
                 cache["new"].extend(item for item in previous_new if item["provider"] == provider
-                                    and (available is None or item["model"] in available.get(provider, [])))
+                                    and allowed(available, provider, item["model"]))
                 continue
             previous = old.get("models", {})
             blocked = set(old.get("blocked", [])) | set(hidden) | set(previous)
             accounts[provider] = dict(models=models, blocked=sorted(blocked - models.keys()), updated=time.time())
             for model, efforts in models.items():
-                if available is not None and model not in available.get(provider, []):
+                if not allowed(available, provider, model):
                     continue
                 added = [e for e in efforts if e not in previous.get(model, [])]
                 if model not in previous or added:
@@ -295,7 +323,7 @@ def refresh(force=True, available=None):
                 cache["benchmark"] = benchmark(key, accounts, providers, available, cache.get("benchmark", {}).get("coding"))
                 status["aa"] = "ok"
                 import autoselect
-                autoselect.first_run(cache)
+                autoselect.first_run(cache, retry_subscriptions=True)
             except (r.RecommendationError, ValueError, OSError, TypeError, KeyError, OverflowError):
                 status["aa"] = "unavailable"
         save()
@@ -305,7 +333,6 @@ def refresh(force=True, available=None):
 
 
 def eligible(cache):
-    import shutil
     import recommend as r
     status = cache.get("status", {})
     benchmark = cache.get("benchmark", {})
@@ -317,19 +344,16 @@ def eligible(cache):
         return []
     available = cache.get("available")
     rows = []
-    installed = {p for p in providers if p == "opencode" or status.get(p) == "ok" and shutil.which(p)}
+    installed = {p for p in providers if status.get(p) == "ok"
+                 and (shutil.which(p) or p == "opencode" and shutil.which(opencode_path()))}
     for row in benchmark["rows"]:
         choice = row["option"]
         provider, model, effort = choice["provider"], choice["model"], choice["effort"]
-        if provider not in installed or available is not None and model not in available.get(provider, []):
+        if provider not in installed or not allowed(available, provider, model):
             continue
-        if provider == "opencode":
-            if available is None:
-                continue
-        else:
-            models = cache["accounts"][provider]["models"]
-            if model not in models or (effort not in models[model] if effort else models[model]):
-                continue
+        models = cache["accounts"][provider]["models"]
+        if model not in models or (effort not in models[model] if effort else models[model]):
+            continue
         rows.append(row)
     return rows
 

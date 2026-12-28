@@ -7,10 +7,17 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
+import shlex
 
 import autoselect
+import limits
 from classification import classify, difficulty, followup, normalized
 
+SUBSCRIPTIONS = re.compile(r"(?=.*\b(?:claude|anthropic|codex|chatgpt|openai|opencode)\b)(?=.*\b(?:subscri\w+|assinaturas?)\b)"
+                           r"(?=.*\b(?:tenho(?! (?:de|que)\b)|temos(?! (?:de|que)\b)|pago|cancelei|assinei|subscrevi|deixei de|"
+                           r"i have(?! to\b)|i pay|i cancel\w*|i subscribe\w*|i got|my)\b)", re.S)
+CLIENT = r"(?:o |a |the )?(?:claude|anthropic|codex|chatgpt|openai|opencode)\b"
+SUBSCRIPTION_LIST = re.compile(rf"\b(?:tenho|i(?: only)? have) (?:so |apenas |only )?{CLIENT}(?: \w+){{0,2}}(?:,| e| and| \+| mais) {CLIENT}")
 SECURITY = re.compile(r"\b(?:seguranca|security|vulnerab\w*|xss|csrf|ssrf|sql injection|autenticacao|authentication|"
                       r"autorizacao|authorization|encryption|encriptacao|criptografia)\b")
 HARD = re.compile(r"\b(?:refactor(?:ing)?|refatora[r]?|debug|diagnostica[r]?|diagnose|investiga[r]?|investigate|migra[r]?|"
@@ -131,12 +138,24 @@ def lane(host, workspace, role, level="standard"):
         context = os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
         if host == "codex":
             import advisor
-            _, model, effort, _ = advisor.selection(advisor.effective(workspace, context)[0], role)
+            provider, model, effort, _ = advisor.selection(advisor.effective(workspace, context)[0], role)
         else:
             import claude_config
             key = "2nd-advisor" if role == "second-opinion" else role
             entry = claude_config.effective(claude_config.config_path(workspace), key, workspace, context)["lanes"][key]
-            model, effort = entry["model"], entry["default_effort"]
+            provider, model, effort = "codex", entry["model"], entry["default_effort"]
+        blocked = limits.active()
+        if provider in blocked or provider not in (autoselect.subscriptions() or (provider,)):
+            import fallback
+            automatic = (advisor.selection(advisor.effective(workspace, context, resolve=False)[0], role)[1] == autoselect.AUTO
+                         if host == "codex" else entry.get("_automatic", False))
+            key = "second-opinion-claude" if role == "second-opinion" and provider == "claude" else role
+            choices = fallback.plan(key, workspace, fallback.Choice(provider, model, effort), automatic, blocked)
+            why = f"{provider} is exhausted until {limits.local_time(blocked[provider])}" if provider in blocked else f"no {provider} subscription"
+            if choices:
+                choice = choices[0]
+                return f"{where} ({why}; {choice.provider} {choice.model or 'default model'}, effort {choice.effort or 'inherited'})"
+            return f"{where} ({why}; no available lane)"
         return f"{where} ({model or 'client default model'}, effort {effort or 'inherited'})"
     except (OSError, ValueError, KeyError, TypeError):
         return where
@@ -174,6 +193,13 @@ def hint(host, event):
     if not prompt or prompt[0] in "/<":
         return None
     workspace = Path(event["cwd"]).resolve()
+    text = normalized(prompt)
+    # A short message may list them on several lines. In a long one, the words must share a line.
+    if (any(map(SUBSCRIPTIONS.match, [text] if len(text) < 500 else text.splitlines()))
+            or len(text) < 200 and SUBSCRIPTION_LIST.search(text)):
+        return (f"Arch Advisor subscriptions (keyword guess): if the user is saying which AI subscriptions they have, run "
+                f"`python3 {shlex.quote(str(Path(__file__).with_name('adaptive.py')))} models --subscriptions` followed by all of them "
+                "(claude, codex, opencode; ask if the full list is unclear), then show the resulting table.")
     repository = any((folder / ".git").exists() for folder in (workspace, *workspace.parents))
     verdict, action, retry = followup(prompt)
     if repository and (retry or verdict == "rejected"):
@@ -186,7 +212,7 @@ def hint(host, event):
             return None
         if task in autoselect.KINDS:
             level = depth(action)
-            enough = autoselect.advise(task, level, host)
+            enough = autoselect.advise(task, level, host, blocked=limits.exhausted())
             if not enough:
                 return None
             advice = (f"{level} {task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
