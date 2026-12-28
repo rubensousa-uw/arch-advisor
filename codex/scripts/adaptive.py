@@ -1149,10 +1149,13 @@ def build_parser(default_host):
     health = sub.add_parser("doctor", help="Read hook health and coverage for both hosts without creating history")
     health.add_argument("--inspect", action="store_true", help="Ask installed clients for Codex hook trust and Claude login status")
     sub.add_parser("catalog", help="Show cached models, efforts and benchmark status")
+    import recommend
     models = sub.add_parser("models", help="Show the automatic model choice and any newer suggestion")
     models.add_argument("--update", action="store_true", help="Choose again from current data, for every project")
     models.add_argument("--table", action="store_true", help="Show the choice per kind of work as a table")
-    models.add_argument("--undo", action="store_true", help="Restore the choice before the last update")
+    selection = models.add_mutually_exclusive_group()
+    selection.add_argument("--undo", action="store_true", help="Restore the choice before the last update")
+    selection.add_argument("--subscriptions", nargs="+", choices=recommend.PROVIDERS, help="Save subscriptions and update the choices")
     sub.add_parser("refresh", help="Refresh client and AA data without inference").add_argument("--available", type=Path)
     if default_host == "claude":
         sub.add_parser("configure", help="Choose a project model and effort").add_argument("--context", default="general")
@@ -1204,10 +1207,23 @@ def main(argv=None, default_host="codex"):
             value = catalog.read()
         elif args.action == "models":
             try:
-                value = autoselect.undo() if args.undo else autoselect.update() if args.update else autoselect.load()
+                if args.subscriptions:
+                    import recommend
+                    subscriptions = list(dict.fromkeys(args.subscriptions))
+                    recommend.save_profile(recommend.profile_path(), subscriptions)
+                    cache = catalog.read()
+                    if catalog.due(cache):
+                        cache = catalog.refresh(force=False)
+                    if cache.get("status", {}).get("aa") != "ok" or cache.get("refresh_status") == "busy":
+                        atomic_write(autoselect.pending_path(), json.dumps(sorted(subscriptions)).encode())
+                        print("Subscriptions saved. The model choice will be updated at the next daily check.")
+                        return 0
+                    value = autoselect.update(cache)
+                else:
+                    value = autoselect.undo() if args.undo else autoselect.update() if args.update else autoselect.selection()
             except ValueError as error:
                 raise AdaptiveError(str(error)) from None
-            if args.table:
+            if args.table or args.subscriptions:
                 print(autoselect.table())
                 return 0
             value = dict(value, suggested=autoselect.changes(catalog.read()))
