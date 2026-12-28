@@ -78,11 +78,14 @@ def plan(role, workspace, primary, automatic, blocked=(), explicit_effort=None):
         return [primary] if primary.provider not in blocked else []
     choices = [Choice(row["provider"], row["model"], row["effort"], row.get("below", False))
                for row in ordered(role, blocked)]
-    # Nothing measured reaches the floor: the client's own default is still better than stopping.
-    if not choices and primary.provider not in blocked:
+    if not choices:
         subscriptions = autoselect.subscriptions()
-        if not subscriptions or primary.provider in subscriptions:
-            return [primary]
+        if primary.provider not in blocked and (not subscriptions or primary.provider in subscriptions):
+            # The lane's own client keeps working when nothing measured reaches the floor, and the report says so.
+            return [replace(primary, below=bool(primary.model))]
+        if not autoselect.load():
+            # No benchmark yet: another subscribed client can still use its own default model.
+            return [Choice(p, None, None) for p in ("codex", "claude") if p in subscriptions and p not in blocked]
     choices = [replace(choice, effort=primary.effort) if matches(choice, primary)
                else replace(choice, effort=explicit_effort) if explicit_effort and supports(choice, explicit_effort)
                else choice for choice in choices]
@@ -183,7 +186,10 @@ def snapshot(workspace):
         def git(*args):
             return subprocess.check_output(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
                                            cwd=workspace, stderr=subprocess.DEVNULL, timeout=5)
-        return (git("status", "--porcelain=v1", "-uall", "-z"),
+        # Git does not say when a file it does not track changes again.
+        files = [Path(workspace, os.fsdecode(name)) for name in git("ls-files", "-o", "--exclude-standard", "-z").split(b"\0") if name]
+        return ([(file, (info := file.lstat()).st_mtime_ns, info.st_size) for file in files],
+                git("status", "--porcelain=v1", "-uall", "-z"),
                 hashlib.sha256(git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD")).digest())
     except (OSError, subprocess.SubprocessError):
         return None
@@ -272,7 +278,8 @@ def run(role, workspace, prompt, sandbox, final, timeout, skip=(), partial=False
                 timer = shutil.which("gtimeout") or shutil.which("timeout")
                 if timer:
                     argv = [timer, str(timeout), *argv]
-                    cap = None
+                    # The timer stops Codex first. This later limit covers a client that ignores it.
+                    cap = timeout + 10
 
             def on_line(line):
                 if provider == "codex" and (thread := adaptive.thread_id(line)):

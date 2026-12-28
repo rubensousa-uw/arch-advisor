@@ -56,7 +56,6 @@ case "$LANE_TIMEOUT" in ""|*[!0-9]*) die "Lane timeout must be a positive intege
 set -- --fallback "$SANDBOX" --timeout "$LANE_TIMEOUT" --model "$LANE_MODEL"
 [ -z "$EFFORT" ] || set -- "$@" --effort "$EFFORT"
 [ -z "$EXPLICIT" ] || set -- "$@" --explicit-effort "$EXPLICIT"
-[ -z "$LANE_DEFAULT_EFFORT" ] || set -- "$@" --default-effort "$LANE_DEFAULT_EFFORT"
 [ -z "$RESUME" ] || set -- "$@" --resume "$RESUME"
 [ -z "$FINAL" ] || set -- "$@" --final "$FINAL"
 [ "$DRY" = 0 ] || set -- "$@" --dry-run

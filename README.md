@@ -95,7 +95,7 @@ an alternate. When the client running a lane reports that its limit is used up:
   (`LANE_RAN`). The exhausted client is skipped until its reset time, or for one hour when
   that time is unknown.
 - Options at or above the quality floor come first. Below it, simple and standard code still
-  runs and is marked as below the floor. Complex code and reviews stop instead.
+  runs and is marked as below the floor. Complex code and reviews never move to such an option.
 - If the first client had already changed files, the next one is told to continue from them.
 - Claude and OpenCode can only read and edit files inside the project. They have no shell, so
   the coordinating session runs the tests.

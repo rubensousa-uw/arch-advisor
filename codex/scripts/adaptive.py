@@ -329,8 +329,7 @@ def capture_lane(args):
     context = args.context or os.getenv("ARCH_ADVISOR_TASK_CLASS", "general")
     raw = claude_config.categories(claude_config.base_config(claude_config.config_path(workspace), key, workspace),
                                   workspace, context)
-    automatic = (raw["lanes"][key].get("model") == autoselect.AUTO
-                 and (not args.explicit_effort or args.effort == args.default_effort))
+    automatic = raw["lanes"][key].get("model") == autoselect.AUTO
     model, effort = args.model or None, args.effort
     if args.resume and args.provider not in limits.exhausted():
         try:
@@ -347,7 +346,7 @@ def capture_lane(args):
 
     def announce(choice, argv):
         if not choice.model and not args.resume:
-            print("WARN: no automatic model choice yet; using your Codex default model. Check scripts/adaptive.py models.", file=sys.stderr)
+            print(f"WARN: no automatic model choice yet; using your {choice.provider.capitalize()} default model. Check scripts/adaptive.py models.", file=sys.stderr)
         if args.dry_run:
             print(f"DRY lane={args.role} provider={choice.provider} model={choice.model or '<codex default>'} "
                   f"effort={choice.effort or '<codex default>'} sandbox={args.fallback} workspace={workspace}")
@@ -1200,7 +1199,6 @@ def build_parser(default_host):
     capture_parser.add_argument("--timeout", type=int, help=argparse.SUPPRESS)
     capture_parser.add_argument("--dry-run", action="store_true", help=argparse.SUPPRESS)
     capture_parser.add_argument("--explicit-effort", help=argparse.SUPPRESS)
-    capture_parser.add_argument("--default-effort", help=argparse.SUPPRESS)
     capture_parser.add_argument("command", nargs=argparse.REMAINDER)
     importer = sub.add_parser("record", help="Import one normalized observation; no prompts or responses")
     importer.add_argument("file", type=Path)

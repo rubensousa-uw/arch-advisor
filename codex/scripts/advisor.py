@@ -412,7 +412,7 @@ def invocation(args, config, name, workspace, probe=False):
     provider, model, default, timeout = selection(config, name, requested)
     effort = default if args.effort is None else None if args.effort == "inherit" else args.effort
     configured_model = selection(effective(workspace, args.context, resolve=False)[0], name, requested)[1]
-    automatic = configured_model == AUTO and (args.effort is None or effort == default)
+    automatic = configured_model == AUTO
     resume = getattr(args, "resume", None)
     if resume and provider not in limits.exhausted():
         import threads

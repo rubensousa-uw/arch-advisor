@@ -318,9 +318,9 @@ class FallbackTests(unittest.TestCase):
         for host in ("claude", "codex"):
             self.block()
             result = self.invoke(host, "routine", "--effort", "high", CODEX_MODE="limit")
-            self.assertEqual(result.returncode, 75, result.stdout + result.stderr)
-            self.assertIn("lane is pinned", result.stdout + result.stderr)
-            self.assertEqual([r["provider"] for r in self.calls()], ["codex"])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([r["provider"] for r in self.calls()], ["codex", "claude"])
+            self.block("codex")
             result = self.invoke(host, "routine", "--resume", THREAD)
             self.assertEqual(result.returncode, 75, result.stdout + result.stderr)
             self.assertIn("thread belongs to this client", result.stdout + result.stderr)
@@ -342,6 +342,51 @@ class FallbackTests(unittest.TestCase):
             _, alternate = self.calls()
             self.assertIn("Partial changes may be in the workspace", alternate["prompt"])
             self.assertIn("Do not start over blindly", alternate["prompt"])
+
+    def test_changes_to_an_untracked_file_are_noticed(self):
+        (self.work / ".gitignore").write_text("")
+        self.git("rm", "-q", "--cached", "tracked")
+        for host in ("claude", "codex"):
+            self.block()
+            (self.work / "tracked").write_text("not tracked any more")
+            self.assertIn("PARTIAL_CHANGES: yes", self.invoke(host, CODEX_MODE="partial").stderr)
+
+    def test_one_subscription_without_any_choice_uses_its_own_default(self):
+        self.selection(subscribed=("claude",))
+        (self.state / "selection.json").unlink()
+        for host in ("claude", "codex"):
+            for role in ("routine", "second-opinion"):
+                result = self.invoke(host, role)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                call, = self.calls()
+                self.assertEqual(call["provider"], "claude")
+                self.assertNotIn("--model", call["argv"])
+        with patch.dict(os.environ, self.env):
+            self.assertIn("no codex subscription; claude default model", routing.lane("claude", self.work, "routine"))
+
+    def test_only_opencode_with_an_explicit_effort_never_starts_codex(self):
+        self.selection(subscribed=("opencode",))
+        for host in ("claude", "codex"):
+            result = self.invoke(host, "routine", "--effort", "high")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([r["provider"] for r in self.calls()], ["opencode"])
+
+    def test_own_client_below_the_floor_runs_and_says_so(self):
+        self.selection(subscribed=("codex",))
+        data = json.loads((self.state / "selection.json").read_text())
+        data["alternates"]["second-opinion-complex"] = [dict(data["roles"]["second-opinion"], below=True)]
+        self.write(self.state / "selection.json", data)
+        result = self.invoke("claude", "second-opinion", ARCH_ADVISOR_DIFFICULTY="complex")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("LANE_RAN: codex reviewer effort medium (below the usual quality floor)", result.stderr)
+
+    def test_client_that_ignores_the_timer_is_stopped(self):
+        import advisor
+        started = time.monotonic()
+        code, *_, status = advisor.execute([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
+                                           self.work, "", 1)
+        self.assertEqual((code, status), (124, "timeout"))
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_reviewer_is_reordered_behind_the_last_writer_and_may_still_run(self):
         self.selection(review_model="coder")
