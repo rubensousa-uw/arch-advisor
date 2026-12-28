@@ -79,7 +79,11 @@ Read the diff and execute the relevant verification yourself. A zero CLI exit
 code and the implementer's claims do not prove implementation success; explain
 an unchanged diff against the actual task instead of imposing an empty-diff rule.
 Do not silently change a selected model/provider or take over a failed lane.
-Report the failure and use an explicitly authorized alternative.
+Report the failure and use an explicitly authorized alternative. When a subscription
+is exhausted, the runner itself continues with the next one and prints
+`SUBSCRIPTION_EXHAUSTED`, `LANE_RAN` and `PARTIAL_CHANGES`; tell the user what ran.
+Claude and OpenCode have no shell in a lane, so run the verification here. They have no
+thread to resume. Exit code 75 means no suitable subscription is left.
 
 Before reporting an implementation deliverable complete, use the packaged
 [second-opinion skill](../second-opinion/SKILL.md). Give the reviewer the goal,

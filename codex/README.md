@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.11.0
+# Arch Advisor for Codex — 1.12.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -71,6 +71,34 @@ automatic lanes use your Codex default model and say so. Run `recommend` in a te
 add a key.
 
 The stored choice also has an escalation role, which only the Claude Code package uses.
+
+## Subscriptions and exhausted limits
+
+Say which subscriptions you have, for example "I have Claude, Codex and OpenCode Go", or run:
+
+```sh
+python3 /path/to/plugin/scripts/adaptive.py models --subscriptions claude codex opencode
+```
+
+Every subscription then competes for each role, and the best option of each one is kept as
+an alternate. When the client running a lane reports that its limit is used up:
+
+- The same task continues with the next subscription, and the report names what really ran
+  (`LANE_RAN`). The exhausted client is skipped until its reset time, or for one hour when
+  that time is unknown.
+- Options at or above the quality floor come first. Below it, simple and standard code still
+  runs and is marked as below the floor. Complex code and reviews stop instead.
+- If the first client had already changed files, the next one is told to continue from them.
+- Claude and OpenCode can only read and edit files inside the project. They have no shell, so
+  the coordinating session runs the tests.
+- A model you saved yourself and a resumed thread never switch. They stop and say why.
+- Work in your own session cannot move by itself. The routing line names the client to open.
+
+Temporary errors such as rate limits (HTTP 429) or overload do not count as exhausted. If a
+limit was recorded by mistake, run `adaptive.py models --available-again codex`. The plugin
+never turns on paid credits. If "Use balance" is on in your OpenCode account, OpenCode itself
+spends that balance after the limit. Free `contributor` models are left out, because they may
+train on your data.
 
 ## Routing by task
 
@@ -181,11 +209,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.11.0 and the
+Use the `installedPath` returned at installation. For version 1.12.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.11.0/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.12.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

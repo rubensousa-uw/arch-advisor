@@ -7,11 +7,15 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
+import shlex
 
 import autoselect
 import limits
 from classification import classify, difficulty, followup, normalized
 
+SUBSCRIPTIONS = re.compile(r"(?=.*\b(?:claude|anthropic|codex|chatgpt|openai|opencode)\b)(?=.*\b(?:subscri\w+|assinaturas?)\b)"
+                           r"(?=.*\b(?:tenho(?! (?:de|que)\b)|temos(?! (?:de|que)\b)|pago|cancelei|assinei|subscrevi|deixei de|"
+                           r"i have(?! to\b)|i pay|i cancel\w*|i subscribe\w*|i got|my)\b)")
 SECURITY = re.compile(r"\b(?:seguranca|security|vulnerab\w*|xss|csrf|ssrf|sql injection|autenticacao|authentication|"
                       r"autorizacao|authorization|encryption|encriptacao|criptografia)\b")
 HARD = re.compile(r"\b(?:refactor(?:ing)?|refatora[r]?|debug|diagnostica[r]?|diagnose|investiga[r]?|investigate|migra[r]?|"
@@ -187,6 +191,10 @@ def hint(host, event):
     if not prompt or prompt[0] in "/<":
         return None
     workspace = Path(event["cwd"]).resolve()
+    if any(map(SUBSCRIPTIONS.match, normalized(prompt).splitlines())):
+        return (f"Arch Advisor subscriptions (keyword guess): if the user is saying which AI subscriptions they have, run "
+                f"`python3 {shlex.quote(str(Path(__file__).with_name('adaptive.py')))} models --subscriptions` followed by all of them "
+                "(claude, codex, opencode; ask if the full list is unclear), then show the resulting table.")
     repository = any((folder / ".git").exists() for folder in (workspace, *workspace.parents))
     verdict, action, retry = followup(prompt)
     if repository and (retry or verdict == "rejected"):

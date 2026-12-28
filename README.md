@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.14.0** at the
-repository root and **Codex 1.11.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.15.0** at the
+repository root and **Codex 1.12.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Codex **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -14,9 +14,9 @@ each deliverable. Choose your Claude model directly inside Claude Code.
 | Component | Role | Default model |
 |---|---|---|
 | Claude session | Architecture and coordination | Your choice via `/model` |
-| `implementer-routine` | Routine implementation through Codex CLI | Automatic |
-| `implementer-complex` | Complex implementation through Codex CLI | Automatic |
-| `second-opinion` | Independent read-only advice and final review through Codex CLI | Automatic |
+| `implementer-routine` | Routine implementation through Codex CLI, or the next subscription | Automatic |
+| `implementer-complex` | Complex implementation through Codex CLI, or the next subscription | Automatic |
+| `second-opinion` | Independent read-only advice and final review through Codex CLI, or the next subscription | Automatic |
 | `implementer-escalation` | Security-sensitive changes and tasks that failed twice, written by Claude | Automatic |
 
 The agents' Claude wrappers inherit the session model. The actual models come from
@@ -79,6 +79,34 @@ python3 /path/to/plugin/scripts/adaptive.py models --undo     # restore the prev
 Saved user and project settings always win over the automatic choice. Without an AA key,
 automatic lanes use your Codex default model and say so. Run `recommend` in a terminal to
 add a key.
+
+## Subscriptions and exhausted limits
+
+Say which subscriptions you have, for example "I have Claude, Codex and OpenCode Go", or run:
+
+```sh
+python3 /path/to/plugin/scripts/adaptive.py models --subscriptions claude codex opencode
+```
+
+Every subscription then competes for each role, and the best option of each one is kept as
+an alternate. When the client running a lane reports that its limit is used up:
+
+- The same task continues with the next subscription, and the report names what really ran
+  (`LANE_RAN`). The exhausted client is skipped until its reset time, or for one hour when
+  that time is unknown.
+- Options at or above the quality floor come first. Below it, simple and standard code still
+  runs and is marked as below the floor. Complex code and reviews stop instead.
+- If the first client had already changed files, the next one is told to continue from them.
+- Claude and OpenCode can only read and edit files inside the project. They have no shell, so
+  the coordinating session runs the tests.
+- A model you saved yourself and a resumed thread never switch. They stop and say why.
+- Work in your own session cannot move by itself. The routing line names the client to open.
+
+Temporary errors such as rate limits (HTTP 429) or overload do not count as exhausted. If a
+limit was recorded by mistake, run `adaptive.py models --available-again codex`. The plugin
+never turns on paid credits. If "Use balance" is on in your OpenCode account, OpenCode itself
+spends that balance after the limit. Free `contributor` models are left out, because they may
+train on your data.
 
 ## Routing by task
 
@@ -181,7 +209,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.14.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.15.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash
@@ -336,8 +364,8 @@ Suggestions are not applied automatically. Confirm model/effort support before u
 `--host claude` (this entrypoint's default) or `--host codex` labels which current
 plugin routes can execute a suggestion. It never changes the ranking. If the
 winning provider has no route for that role, the table marks manual use instead
-of replacing it with a lower-ranked model. For example, OpenCode Go can win any
-role even though the plugin has no OpenCode execution lane yet.
+of replacing it with a lower-ranked model. Automatic lanes can run OpenCode Go; see
+[Subscriptions and exhausted limits](#subscriptions-and-exhausted-limits).
 
 Every run fetches all pages of the [AA v2 free model endpoint](https://artificialanalysis.ai/api/v2/openapi)
 and the current [models.dev catalog](https://models.dev/). `opencode` means the
