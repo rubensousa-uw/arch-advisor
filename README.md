@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.16.0** at the
-repository root and **Codex 1.13.0** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.17.0** at the
+repository root and **Codex 1.14.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Codex **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -37,26 +37,35 @@ No model IDs are fixed in the package. Lanes ship as `auto`:
    `~/.local/state/arch-advisor/selection.json`. This takes a few seconds, uses no
    inference and shows one notice. Claude Code and Codex share the choice.
 2. **Every day, in the background.** The same rules run on fresh data. When a model that
-   was not measured before wins a role, or a chosen model or effort leaves your account, you
-   get one notice. Nothing changes until you run `adaptive.py models --update`.
+   was not measured before wins a role, or a chosen model or effort leaves your account, the
+   whole table is chosen again. One notice shows what changed. `adaptive.py models --undo`
+   goes back, and the undone model does not return on its own. It can return when another new
+   model wins a role. A new version of the selection rules also chooses again once. Models
+   that you saved yourself never change. `ARCH_ADVISOR_REFRESH=0` stops the daily check.
 
 | Kind of work | Runs on | Simple | Standard | Complex | Judged by |
 |---|---|---|---|---|---|
 | Code | Codex lanes | P50 (routine, `simple`) | P70 (routine) | P75 (complex) | AA Intelligence Index, coding check |
-| Code: security, or failed twice (escalation) | Claude | P90 | P90 | P90 | AA Intelligence Index, coding check. Only the newest version of each model family, because subagents take only the family name |
-| Final review (second opinion) | Codex or Claude | P80 | P80 | P90 | AA Intelligence Index, coding check |
+| Code: security, or failed twice (escalation) | Claude | P70 | P90 | P90 | AA Intelligence Index, coding check. Only the newest version of each model family, because subagents take only the family name |
+| Final review (second opinion) | Codex or Claude | P70 | P80 | P90 | AA Intelligence Index, coding check |
 | Planning | Your session | P70 | P90 | P90 | AA Intelligence Index |
 | Analysis and research | Your session | P50 | P75 | P90 | AA Intelligence Index |
 | Documents and strategy | Your session | P50 | P75 | P90 | AA Strategy and Ops Index |
 | Finance, legal, healthcare, engineering, economics | Your session | P50 | P75 | P90 | The AA index for that subject |
 
 Each cell is a quality floor. The cheapest measured option at or above it is chosen, or a
-better one that costs at most 10% more. When the standard choice already reaches the
+better one that costs at most 10% more.
+
+The three difficulties do not repeat a choice while another option qualifies. Simple work
+takes a cheaper option than standard work. When the standard choice already reaches the
 complex floor, complex work takes an option at least 2 points better for at most twice the
-cost; if there is none, both levels use the same choice. The
-Codex reviewer avoids the automatic implementers' models when another qualifies. Work in
-your session has one choice for Claude Code and one for Codex; if nothing in one client
-reaches the floor, the other is suggested.
+cost. If there is none, it takes any better option for at most five times the cost. If there
+is still none, the table says `as Standard`.
+
+`models --table` shows one table with the best value across all your subscriptions. Review
+has one row per client, because the reviewer should not be the model that wrote the work: the
+automatic reviewer avoids the routine lane's model, and the runner moves a reviewer back when
+it was the last writer.
 
 - **Coding check.** A model that writes or reviews code must also score above the same
   percentile on Terminal-Bench 4.1. Most models are tested there only at maximum effort, so
@@ -70,7 +79,7 @@ Efforts `max` and above are never chosen or suggested. Every measured effort com
 a better model at a low effort can beat a cheaper model at a high one.
 
 ```sh
-python3 /path/to/plugin/scripts/adaptive.py models            # current choice and any suggestion
+python3 /path/to/plugin/scripts/adaptive.py models            # current choice
 python3 /path/to/plugin/scripts/adaptive.py models --table    # the choice per kind of work and difficulty
 python3 /path/to/plugin/scripts/adaptive.py models --update   # choose again from current data
 python3 /path/to/plugin/scripts/adaptive.py models --undo     # restore the previous choice
@@ -117,8 +126,8 @@ On each prompt, a local hook classifies the task by keywords and may add one lin
 session, such as `code change → implementer-routine (model, effort)`. It costs no model
 call and stores nothing. The line comes after your prompt, so cached context stays valid.
 Questions, planning, commits and small edits get no line and stay in the session. For a
-document or a subject such as finance or legal, the line names the model that is enough, and
-the other client when it costs less than half. Inside a repository, that needs a clear
+document or a subject such as finance or legal, the line names the best value across your
+subscriptions first, then the choice in this client. Inside a repository, that needs a clear
 subject and no word that suggests code.
 
 Delegation of that work is in **log mode**: the session still does the work, and ends its reply
@@ -217,7 +226,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.16.0 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.17.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash

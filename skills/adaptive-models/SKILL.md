@@ -7,9 +7,10 @@ Use `python3 ../../scripts/adaptive.py --cd PROJECT report` (resolve the path
 from this skill) for cached account-aware comparisons. Inspect `evaluations.new`,
 `evaluations.roles`, category `evaluation` and refresh status. Use `catalog` for
 model-specific effort lists and `refresh` for an explicit update without inference.
-Use `models` for the automatic lane choice, shared by every project, and its `suggested`
-changes. `models --table` lists the choice per kind of work and difficulty. Show each role's old and new model, effort, score and cost. Run `models --update`
-only when the user accepts, and `models --undo` to go back. Never edit `selection.json`.
+Use `models` for the automatic lane choice, shared by every project. `models --table` lists the best
+value per kind of work and difficulty across the subscriptions. The choice updates itself when a new model
+wins a role; `applied` lists what the last update changed. Run `models --undo` when the user wants to go
+back, and `models --update` when they ask to choose again now. Never edit `selection.json`.
 When the user says which subscriptions they have, run `models --subscriptions` with the full list
 (`claude`, `codex`, `opencode`) and show the table. `models --available-again CLIENT` clears a limit
 recorded by mistake.

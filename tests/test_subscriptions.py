@@ -152,10 +152,10 @@ class AlternateTests(f.Base):
 
     def test_table_shows_what_runs_without_codex(self):
         autoselect.first_run(self.cache(row("opencode", "go", "low", 53, 2)))
-        self.assertIn("In Codex", autoselect.table())
+        self.assertIn("Review, in Codex", autoselect.table())
         r.save_profile(r.profile_path(), ["claude", "opencode"])
         text = autoselect.table()
-        self.assertNotIn("In Codex", text)
+        self.assertNotIn("Review, in Codex", text)
         self.assertNotIn("mid/medium", text)
         self.assertRegex(text, r"Code\s+\S+\s+\S+\s+claude-opus")
 
@@ -189,12 +189,10 @@ class AlternateTests(f.Base):
         both = self.cache(row("opencode", "new-go", "low", 55, .3), row("codex", "next", "low", 52, .35))
         self.assertEqual({i["to"]["model"] for i in autoselect.changes(both) if i["role"] == "routine"}, {"new-go", "next"})
         new = self.cache(row("opencode", "old-go", "low", 54, .8), row("opencode", "new-go", "low", 55, .3))
-        autoselect.first_run(new)
-        self.assertEqual(autoselect.load(), first)
+        self.assertEqual(autoselect.chain("routine")[0]["provider"], "codex")
+        updated = autoselect.first_run(new)
         self.assertIn("routine mid/medium → OpenCode Go new-go/low", autoselect.notice(new)[1])
         self.assertIn("opencode/new-go", autoselect.known(new))
-        self.assertEqual(autoselect.chain("routine")[0]["provider"], "codex")
-        updated = autoselect.update()
         self.assertEqual(updated["roles"], first["roles"])
         self.assertEqual(autoselect.chain("routine")[0]["model"], "new-go")
         autoselect.update()
@@ -203,21 +201,22 @@ class AlternateTests(f.Base):
 
     def test_advise_and_table_include_opencode_subjects_and_weak_choices(self):
         autoselect.first_run(self.cache(row("opencode", "go", "low", 53, .3, finance=60)))
-        self.assertIn("OpenCode with go at effort low costs less than half", autoselect.advise("finance", "standard", "claude"))
+        self.assertIn("OpenCode with go at effort low is enough; in this client, claude-opus-9 at effort low", autoselect.advise("finance", "standard", "claude"))
         blocked = ("claude", "codex")
         self.assertIn("OpenCode with go at effort low is enough", autoselect.advise("finance", "standard", "claude", blocked))
         self.assertIn("OpenCode with go at effort low (below the usual quality floor)",
                       autoselect.advise("finance", "complex", "claude", blocked))
         self.assertNotIn("OpenCode", autoselect.advise("finance", "standard", "claude", ("opencode",)))
         text = autoselect.table()
-        self.assertIn("In OpenCode Go", text)
-        go = text.split("In OpenCode Go")[1]
-        self.assertRegex(go, r"Code: security, failed twice\s+—\s+—\s+—")
-        self.assertRegex(go, r"Final review\s+—\s+—\s+—")
-        self.assertRegex(go, r"Finance\s+—\s+go/low \$0\.30\s+go/low \$0\.30 \(weak\)\s+finance index")
-        self.assertEqual(text.count("Weak means below the usual quality floor."), 1)
+        self.assertRegex(text, r"Finance\s+as Standard\s+OpenCode go/low \$0\.30\s+claude-opus-9/low \$1\.40\s+finance index")
+        self.assertNotRegex(text, r"Security.*OpenCode")
+        self.assertNotIn("Weak means", text)
         r.save_profile(r.profile_path(), ["claude", "codex"])
-        self.assertNotIn("In OpenCode Go", autoselect.table())
+        self.assertNotIn("OpenCode", autoselect.table())
+        r.save_profile(r.profile_path(), ["opencode"])
+        text = autoselect.table()
+        self.assertIn("(weak)", text)
+        self.assertEqual(text.count("Weak means below the usual quality floor."), 1)
 
 
 class SubscriptionCommand(f.Base):
@@ -242,7 +241,7 @@ class SubscriptionCommand(f.Base):
         status, text = self.models(*ALL)
         self.assertEqual(status, 0)
         self.assertEqual(r.read_json(r.profile_path()), {"providers": ALL})
-        self.assertIn("In OpenCode Go", text)
+        self.assertIn("OpenCode go", text)
         self.assertEqual(autoselect.load()["alternates"]["routine"][1]["provider"], "opencode")
         with patch.object(catalog, "refresh", side_effect=AssertionError):
             self.assertEqual(self.models(*ALL)[0], 0)
@@ -271,13 +270,13 @@ class SubscriptionCommand(f.Base):
             self.assertIn("Add an Artificial Analysis key", self.models(*ALL)[1])
         status, text = self.models(*ALL)
         self.assertEqual(status, 0)
-        self.assertIn("In OpenCode Go", text)
+        self.assertIn("OpenCode go", text)
         self.assertEqual(catalog.read()["available"], available)
 
     def test_single_subscription_and_invalid_provider(self):
         status, text = self.models("opencode")
         self.assertEqual(status, 0)
-        self.assertIn("In OpenCode Go", text)
+        self.assertIn("OpenCode go", text)
         self.assertEqual(catalog.profile(), ["opencode"])
         self.assertEqual(autoselect.load()["roles"], {})
         self.assertEqual(autoselect.chain("routine")[0]["provider"], "opencode")

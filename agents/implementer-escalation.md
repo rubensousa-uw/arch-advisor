@@ -1,6 +1,6 @@
 ---
 name: implementer-escalation
-description: "Last implementation step, for security-sensitive changes and for tasks that already failed twice in another lane. Claude writes the code in a clean context, without the failed attempts. Pass the model and effort of the `escalation` role from `scripts/adaptive.py models` when invoking it; without them it inherits the session's. Never the default lane, and never for routine work. Receives the standard spec plus what failed and why; returns a structured report with verification evidence."
+description: "Last implementation step, for security-sensitive changes and for tasks that already failed twice in another lane. Claude writes the code in a clean context, without the failed attempts. Pass the model and effort of the Security row in `scripts/adaptive.py models --table` for the task's difficulty when invoking it (failed twice is always complex); without them it inherits the session's. Never the default lane, and never for routine work. Receives the standard spec plus what failed and why; returns a structured report with verification evidence."
 model: inherit
 tools: Bash, Read, Edit, Write, Grep, Glob
 ---
