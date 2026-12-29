@@ -216,8 +216,12 @@ def hint(host, event):
             enough = autoselect.advise(task, level, host, blocked=limits.exhausted())
             if not enough:
                 return None
-            advice = (f"{level} {task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
-                      "once that a new session costs less. Never change model or effort in this session.")
+            # Log mode: the owner reviews these lines before anything is delegated by itself.
+            advice = (f"{level} {task} → {enough}. Log mode: this line delegates nothing, so do the work here. End your final reply "
+                      f"with one line: `Arch Advisor log: {level} {task} → would delegate to <client, model, effort>` (the option that "
+                      "costs less than half if one is named, otherwise the first one), or "
+                      f"`Arch Advisor log: {level} {task} → would stay here: <reason>` if the task is small, needs this conversation, "
+                      "or this session already uses that model and effort. Never change model or effort in this session.")
         elif task == "tests":
             advice = "tests → if a lane wrote the code, resume that lane with its CODEX_THREAD_ID; otherwise run them here."
         elif task == "review":

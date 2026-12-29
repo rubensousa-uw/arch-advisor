@@ -1,4 +1,4 @@
-# Arch Advisor for Codex — 1.12.2
+# Arch Advisor for Codex — 1.13.0
 
 The Codex session coordinates architecture, specifications, verification and
 acceptance. Choose its model and effort in Codex itself. The packaged workflow
@@ -109,9 +109,14 @@ On each prompt, a local hook classifies the task by keywords and may add one lin
 session, such as `code change → advisor.py run routine (model, effort)`. It costs no model
 call and stores nothing. The line comes after your prompt, so cached context stays valid.
 Questions, planning, commits and small edits get no line and stay in the session. For a
-document or a subject such as finance or legal, the line names the model that is enough in a
-new session, and the other client when it costs less than half. Inside a repository, that
-needs a clear subject and no word that suggests code.
+document or a subject such as finance or legal, the line names the model that is enough, and
+the other client when it costs less than half. Inside a repository, that needs a clear
+subject and no word that suggests code.
+
+Delegation of that work is in **log mode**: the session still does the work, and ends its reply
+with `Arch Advisor log: ... → would delegate to ...` or `→ would stay here: ...`. Nothing is
+delegated and the plugin stores no log; the lines stay in the client's own transcripts. They
+show whether the guesses are good enough to delegate for real in a later version.
 
 Difficulty is guessed from the prompt too: "a short memo" or "summarise" suggests simple work;
 negotiations, audits, forecasts or migrations suggest complex work, and win over the rest. The line also gives the
@@ -212,11 +217,11 @@ Claude scripts or settings.
 
 ## Configure directly, without a model
 
-Use the `installedPath` returned at installation. For version 1.12.2 and the
+Use the `installedPath` returned at installation. For version 1.13.0 and the
 default Codex home:
 
 ```sh
-ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.12.2/scripts/advisor.py"
+ADVISOR_RUNNER="$HOME/.codex/plugins/cache/arch-advisor-codex/arch-advisor/1.13.0/scripts/advisor.py"
 python3 "$ADVISOR_RUNNER" configure
 ```
 

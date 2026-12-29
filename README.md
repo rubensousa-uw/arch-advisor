@@ -1,7 +1,7 @@
 # arch-advisor
 
-This repository contains two independent packages: **Claude Code 6.15.2** at the
-repository root and **Codex 1.12.2** under [`codex/`](codex/README.md). The Codex
+This repository contains two independent packages: **Claude Code 6.16.0** at the
+repository root and **Codex 1.13.0** under [`codex/`](codex/README.md). The Codex
 variant keeps your selected Codex session model and adds routine/complex lanes
 plus a second opinion from Codex **or Claude**, configured through a local
 terminal menu without inference calls. Each package has its own marketplace and
@@ -117,9 +117,14 @@ On each prompt, a local hook classifies the task by keywords and may add one lin
 session, such as `code change → implementer-routine (model, effort)`. It costs no model
 call and stores nothing. The line comes after your prompt, so cached context stays valid.
 Questions, planning, commits and small edits get no line and stay in the session. For a
-document or a subject such as finance or legal, the line names the model that is enough in a
-new session, and the other client when it costs less than half. Inside a repository, that
-needs a clear subject and no word that suggests code.
+document or a subject such as finance or legal, the line names the model that is enough, and
+the other client when it costs less than half. Inside a repository, that needs a clear
+subject and no word that suggests code.
+
+Delegation of that work is in **log mode**: the session still does the work, and ends its reply
+with `Arch Advisor log: ... → would delegate to ...` or `→ would stay here: ...`. Nothing is
+delegated and the plugin stores no log; the lines stay in the client's own transcripts. They
+show whether the guesses are good enough to delegate for real in a later version.
 
 Difficulty is guessed from the prompt too: "a short memo" or "summarise" suggests simple work;
 negotiations, audits, forecasts or migrations suggest complex work, and win over the rest. The line also gives the
@@ -212,7 +217,7 @@ claude plugin marketplace update arch-advisor
 claude plugin update arch-advisor@arch-advisor
 ```
 
-Restart Claude Code once to load version 6.15.2 and the native settings. Ubuntu uses
+Restart Claude Code once to load version 6.16.0 and the native settings. Ubuntu uses
 `timeout` from `coreutils`; no Homebrew is needed. If dependencies are missing:
 
 ```bash

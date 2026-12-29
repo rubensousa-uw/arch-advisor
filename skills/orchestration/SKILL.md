@@ -25,7 +25,7 @@ decide from this table.
 | Failed twice, or security-sensitive | `implementer-escalation` agent | Strongest coder, without the failed context |
 | Final review | `second-opinion` lane; `DIFFICULTY: complex` for architecture, security or migrations | A clean context, and a different model from the writer when one qualifies |
 | Running tests | Whoever wrote the code | It already has the context |
-| Documents, research, finance, legal and other subjects | A new session if the subject is new | Each subject and difficulty has its own model; see `models --table` |
+| Documents, research, finance, legal and other subjects | Current session, with the `Arch Advisor log:` line the hook asks for | Delegation by subject is in log mode; each subject and difficulty has its own model, see `models --table` |
 
 Models and efforts are not listed here because they change. The first run picks them
 from the account catalog and Artificial Analysis; `scripts/adaptive.py models` shows them.

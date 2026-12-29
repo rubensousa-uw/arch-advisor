@@ -538,6 +538,12 @@ class DifficultyTests(Base):
             return routing.hint(host, dict(cwd=str(self.repo), prompt=prompt, hook_event_name="UserPromptSubmit"))
         text = hint("prepara um modelo financeiro com três cenários")
         self.assertIn("complex finance → claude-opus-9 at effort low is enough", text)
+        for host in ("claude", "codex"):
+            logged = hint("prepara um modelo financeiro com três cenários", host)
+            self.assertIn("this line delegates nothing", logged)
+            self.assertIn("Arch Advisor log: complex finance → would delegate to", logged)
+            self.assertIn("Arch Advisor log: complex finance → would stay here", logged)
+        self.assertNotIn("Arch Advisor log", hint("investiga este deadlock"))
         self.assertIn("If you judge it differently: simple or standard, claude-sonnet-9 at effort low", text)
         self.assertIn("complex finance → Claude Code with claude-opus-9 at effort low is enough", hint("prepara um modelo financeiro", "codex"))
         self.assertIn("implementer-routine agent (tiny, effort high), with `DIFFICULTY: simple`", hint("corrige a gralha em todos os ficheiros"))
