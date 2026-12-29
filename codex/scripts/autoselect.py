@@ -1,7 +1,7 @@
 """Choose lane models from the account catalog and Artificial Analysis. No model IDs live in code.
 
-The first run stores one choice per role. Later refreshes only suggest a change;
-`adaptive models --update` applies it. Saved user and project settings always win.
+The first run stores one choice per role. A later refresh chooses again when a new model wins a role or a
+chosen one is gone, and says so; `adaptive models --undo` goes back. Saved user and project settings always win.
 """
 import json
 import os
@@ -18,6 +18,8 @@ RETRY = 600
 NEAR, GAIN, DEARER = 1.1, 2, 2
 DEAREST = 5
 VERSION = 2
+# Raise when the rules below change, so that saved choices are made again.
+RULES = 1
 # Work with code has a lane. role: (provider that runs it, benchmark field, floor name).
 LANES = {
     "routine": ("codex", "intelligence", "routine"),
@@ -26,11 +28,11 @@ LANES = {
     "second-opinion-claude": ("claude", "intelligence", "second-opinion"),
     "escalation": ("claude", "intelligence", "escalation"),
 }
-# The routine lane has a cheaper choice for simple work, and the reviewer a stronger one for complex work.
+# A cheaper choice for simple work and a stronger one for complex work. The routine lane's stronger one is the complex lane.
 VARIANTS = {
     ("routine", "simple"): "routine-simple",
-    ("second-opinion", "complex"): "second-opinion-complex",
-    ("second-opinion-claude", "complex"): "second-opinion-claude-complex",
+    **{(role, level): f"{role}-{level}" for role in ("second-opinion", "second-opinion-claude", "escalation")
+       for level in ("simple", "complex")},
 }
 # Other work runs in a session, so each client needs its own choice. kind: (benchmark field, standard floor name).
 KINDS = {
@@ -41,7 +43,7 @@ KINDS = {
 SUFFIX = {"claude": "", "codex": "-codex"}
 LEVELS = {"simple": "-simple", "standard": "", "complex": "-complex"}
 IMPLEMENTERS = ("routine-simple", "routine", "complex")
-REVIEWERS = ("second-opinion", "second-opinion-complex")
+REVIEWERS = ("second-opinion-simple", "second-opinion", "second-opinion-complex")
 # Never run below the quality floor: no result is better than a weak one here.
 STRICT = ("complex", *REVIEWERS)
 
@@ -55,14 +57,30 @@ POLICY = {
     "routine-simple": ("codex", "intelligence", "routine-simple"),
     "second-opinion-complex": ("codex", "intelligence", "second-opinion-complex"),
     "second-opinion-claude-complex": ("claude", "intelligence", "second-opinion-complex"),
+    # Simple security changes and reviews need what routine code needs.
+    "second-opinion-simple": ("codex", "intelligence", "routine"),
+    "second-opinion-claude-simple": ("claude", "intelligence", "routine"),
+    "escalation-simple": ("claude", "intelligence", "routine"),
+    "escalation-complex": ("claude", "intelligence", "escalation"),
     **{name(kind, level, host): (host, field, floor if level == "standard" else kind + LEVELS[level])
        for kind, (field, floor) in KINDS.items() for level in LEVELS for host in SUFFIX},
 }
 # Older versions share the file and reject roles they do not know, so each generation keeps its own part.
 SHARED = (*LANES, "documents")
+EXTRA = ("second-opinion-simple", "second-opinion-claude-simple", "escalation-simple", "escalation-complex")
+# Often empty on purpose: then the other client's cheaper reviewer leads.
+OPTIONAL = "second-opinion-simple"
 TASKS = tuple(name(kind, "standard", host) for kind in KINDS for host in SUFFIX if name(kind, "standard", host) not in SHARED)
 SUBJECTS = {name(kind, level, "claude"): level for kind in KINDS for level in LEVELS}
 ALTERNATE_ROLES = (*IMPLEMENTERS, *REVIEWERS, *SUBJECTS)
+
+
+def level_of(role):
+    return "-complex" if role == "complex" or "-complex" in role else "-simple" if "-simple" in role else ""
+
+
+def standard_of(role):
+    return "routine" if role == "complex" else role.replace(level_of(role), "")
 
 
 def path():
@@ -87,7 +105,10 @@ def load():
     try:
         value = json.loads(path().read_text())
         for part in filter(None, (value, value.get("previous"))):
-            part["roles"] = {**part["roles"], **part.pop("tasks", {}), **part.pop("levels", {})}
+            extra = part.pop("extra", {})
+            part["roles"] = {**part["roles"], **part.pop("tasks", {}), **part.pop("levels", {}), **extra.get("roles", {})}
+            if "alternates" in part:
+                part["alternates"] = {**part["alternates"], **extra.get("alternates", {})}
             if "alternates" in part and not valid_alternates(part["alternates"]):
                 del part["alternates"]
         roles = value["roles"]
@@ -102,10 +123,15 @@ def load():
 
 def store(value):
     def split(part):
-        roles = part["roles"]
-        return dict(part, roles={role: row for role, row in roles.items() if role in SHARED},
-                    tasks={role: row for role, row in roles.items() if role in TASKS},
-                    levels={role: row for role, row in roles.items() if role not in SHARED and role not in TASKS})
+        roles, others = part["roles"], part.get("alternates", {})
+        result = dict(part, roles={role: row for role, row in roles.items() if role in SHARED},
+                      tasks={role: row for role, row in roles.items() if role in TASKS},
+                      levels={role: row for role, row in roles.items() if role not in (*SHARED, *TASKS, *EXTRA)},
+                      extra={key: {role: row for role, row in rows.items() if role in EXTRA}
+                             for key, rows in (("roles", roles), ("alternates", others))})
+        if "alternates" in part:
+            result["alternates"] = {role: rows for role, rows in others.items() if role not in EXTRA}
+        return result
     previous = value.get("previous")
     catalog.atomic_write(path(), json.dumps(dict(split(value), previous=split(previous) if previous else None),
                                             allow_nan=False, indent=1).encode())
@@ -199,13 +225,15 @@ def choose(cache, eligible=None):
     """Best value at or above each role's floor, never at a maximum effort: the cheapest option, or a better one within 10%.
 
     Each kind of work uses its own index. Code roles also need a coding score above their floor, when one is known.
+    Simple and complex work never repeat the standard choice while another option qualifies.
     """
     benchmark = cache.get("benchmark", {})
     coding = benchmark.get("coding") or dict(scores={}, floors={})
     rows = [row for row in (catalog.eligible(cache) if eligible is None else eligible) if row["option"]["effort"] not in catalog.HEAVY]
     result, general = {}, {}
-    for role, (provider, field, needs) in POLICY.items():
-        level = next((level for level in ("-simple", "-complex") if needs.endswith(level)), "")
+    # Standard choices come first, because the other levels are measured against them. Reviewers need the writers.
+    for role, (provider, field, needs) in sorted(POLICY.items(), key=lambda item: bool(level_of(item[0]))):
+        level = level_of(role)
         floor = benchmark.get("thresholds", {}).get(needs, {}).get("min_intelligence")
         # An index that skipped this client's general choice would only offer older or dearer models.
         if field != "intelligence" and (provider, level) in general and (
@@ -216,22 +244,30 @@ def choose(cache, eligible=None):
             continue
         options = [row for row in rows if row["option"]["provider"] == provider
                    and row.get(field) is not None and row[field] >= floor]
-        if role == "escalation":
+        if standard_of(role) == "escalation":
             options = [row for row in options if newest(row["option"]["model"], cache["accounts"][provider]["models"])]
         proven = proven_options(options, coding, needs)
         options = proven or options
-        if role in REVIEWERS:
+        if role in REVIEWERS and "routine" in result:
             # A reviewer should not be the model that wrote the code, when there is a choice.
-            writers = {result[writer]["model"] for writer in ("routine", "complex") if writer in result}
-            options = [row for row in options if row["option"]["model"] not in writers] or options
+            # The runner also moves a reviewer behind another one when it was the last writer.
+            options = [row for row in options if row["option"]["model"] != result["routine"]["model"]] or options
         if options:
             index = "general" if field == "intelligence" else field
-            standard = result.get(role.replace("-complex", ""), {}) if level == "-complex" else {}
-            if standard.get("index") == index and standard["score"] >= floor:
-                # The standard choice is already good enough. Go further only for a real gain at a fair price.
-                options = [row for row in options if row[field] >= standard["score"] + GAIN
-                           and row["cost_per_task_usd"] <= standard["cost_per_task_usd"] * DEARER] or [
-                    row for row in options if same(row["option"], standard)] or options
+            standard = result.get(standard_of(role)) if level else None
+            if standard:
+                price = standard["cost_per_task_usd"]
+                others = [row for row in options if not same(row["option"], standard)]
+                if level == "-simple":
+                    others = [row for row in others if row["cost_per_task_usd"] < price]
+                elif standard["index"] == index and standard["score"] >= floor:
+                    # Prefer a real gain at a fair price, then any gain.
+                    others = [row for row in others if row[field] > standard["score"] and row["cost_per_task_usd"] <= price * DEAREST]
+                    others = [row for row in others if row[field] >= standard["score"] + GAIN
+                              and row["cost_per_task_usd"] <= price * DEARER] or others
+                if not others and role == OPTIONAL:
+                    continue
+                options = others or [row for row in options if same(row["option"], standard)] or options
             best = best_value(options, field)
             result[role] = dict(best["option"], score=best[field], floor=floor, cost_per_task_usd=best["cost_per_task_usd"],
                                 index=index)
@@ -251,7 +287,7 @@ def alternates(cache, roles, eligible, previous=None):
     for role in ALTERNATE_ROLES:
         _, field, needs = POLICY[role]
         subject = role in SUBJECTS
-        own = roles.get(role, {}).get("provider")
+        own = roles.get(role, {}).get("provider") or (POLICY[role][0] if role == OPTIONAL else None)
         references = [roles[key]["cost_per_task_usd"] for key in (role, role + "-codex") if key in roles
                       and roles[key]["provider"] in providers]
         limit = min(references, default=float("inf")) * DEAREST
@@ -327,14 +363,15 @@ def save(cache, source):
     def identities(rows):
         return {role: [(row["provider"], row["model"], row["effort"], row["below"]) for row in options]
                 for role, options in rows.items() if options}
-    value = dict(version=1, policy=VERSION, floors=cache["benchmark"].get("levels"), source=source, chosen_at=time.time(),
+    value = dict(version=1, policy=VERSION, rules=RULES, floors=cache["benchmark"].get("levels"), source=source, chosen_at=time.time(),
                  index_version=cache["benchmark"]["version"], roles=roles, alternates=alternatives,
                  known=sorted({*known(cache, eligible), *current.get("known", [])}),
                  previous={key: current[key] for key in ("roles", "known", "index_version", "alternates") if key in current} if current else None)
+    value["applied"] = differences(current, value) if current else []
     if (current and roles.keys() == old.keys() and all(same(old[role], roles[role]) for role in roles)
             and (old_alternates is None or identities(old_alternates) == identities(alternatives))):
         # Nothing changed: keep the undo point and the original date.
-        value.update({key: current.get(key) for key in ("source", "chosen_at", "previous")})
+        value.update({key: current.get(key) for key in ("source", "chosen_at", "previous", "applied")})
     return store(value)
 
 
@@ -355,21 +392,14 @@ def first_run(cache, retry_subscriptions=False):
             pending.unlink(missing_ok=True)
     if catalog.outdated(cache):
         return current
-    if current.get("policy") == VERSION and current.get("floors") == catalog.LEVELS:
-        if "alternates" not in current and (eligible := catalog.eligible(cache)):
-            return store(dict(current, alternates=alternates(cache, current["roles"], eligible)))
-        return current
     if not current:
         return save(cache, "first-run")
-    # Chosen before roles had kinds of work or difficulty: add what is missing and keep every existing choice.
-    # "floors" is what the benchmark really had, so levels missing today are still added after the next refresh.
-    eligible = catalog.eligible(cache)
-    chosen = choose(cache, eligible)
-    if not chosen:
-        return current
-    roles = {**chosen, **current["roles"]}
-    return store(dict(current, policy=VERSION, floors=cache["benchmark"].get("levels"), roles=roles,
-                      alternates=current["alternates"] if "alternates" in current else alternates(cache, roles, eligible)))
+    if (current.get("policy"), current.get("rules"), current.get("floors")) == (VERSION, RULES, catalog.LEVELS):
+        if "alternates" not in current and (eligible := catalog.eligible(cache)):
+            return store(dict(current, alternates=alternates(cache, current["roles"], eligible)))
+        return save(cache, "updated") or current if changes(cache) else current
+    # Chosen under older rules. "floors" is what the benchmark really had.
+    return save(cache, "updated") or current
 
 
 def ensure():
@@ -411,7 +441,7 @@ def changes(cache):
         if same(old, new):
             continue
         # With nothing left above the floor, "to" is None and the lane needs the client's default.
-        if old and gone(old, cache) or new and (not old or f'{new["provider"]}/{new["model"]}' not in current["known"]):
+        if old and gone(old, cache) or new and (not old and role != OPTIONAL or f'{new["provider"]}/{new["model"]}' not in current["known"]):
             result[role] = {"role": role, "from": old, "to": new}
     leaders = []
     if new_models:
@@ -425,6 +455,17 @@ def changes(cache):
                     and not same(result.get(role, {}).get("to"), after)):
                 leaders.append({"role": role, "from": before, "to": after})
     return [*leaders, *result.values()]
+
+
+def differences(old, new):
+    """What an update changed: every role, and the client that leads a lane."""
+    providers = subscriptions()
+    rows = [(role, old["roles"].get(role), new["roles"].get(role)) for role in POLICY]
+    for role in (*IMPLEMENTERS, *REVIEWERS):
+        before, after = (next(iter(ordered(role, value, providers)), None) for value in (old, new))
+        if after and not same(after, new["roles"].get(role)):
+            rows.append((role, before, after))
+    return [{"role": role, "from": before, "to": after} for role, before, after in rows if before and not same(before, after)]
 
 
 def label(row):
@@ -460,7 +501,7 @@ def notice(cache):
     def display(row):
         return ("OpenCode Go " if row and row["provider"] == "opencode" else "") + label(row)
 
-    updates = changes(cache)
+    updates = current.get("applied")
     if updates:
         # One line per change, however many kinds of work share it.
         groups = {}
@@ -473,8 +514,8 @@ def notice(cache):
             if rows[0]["to"] else "no longer available, no measured replacement") for rows in groups.values()]
         if len(parts) > 4:
             parts[4:] = [f"{len(parts) - 4} more in `adaptive models`"]
-        return (["update", [[row["role"], display(row["to"])] for row in updates]],
-                "Arch Advisor · model changes available · " + " · ".join(parts) + " · apply with `adaptive models --update`")
+        return (["updated", current["chosen_at"]],
+                "Arch Advisor · models updated · " + " · ".join(parts) + " · go back with `adaptive models --undo`")
     if current["source"] == "first-run":
         providers = subscriptions()
         choices = {role: row for role, row in current["roles"].items() if role in LANES}
@@ -507,8 +548,8 @@ def undo():
     if not previous:
         raise ValueError("No previous model choice to restore")
     # Keep today's known models, so the same suggestion does not return tomorrow.
-    value = dict(current, source="restored", chosen_at=time.time(), previous=None,
-                 roles={**{role: row for role, row in current["roles"].items() if role not in SHARED}, **previous["roles"]})
+    value = dict(current, source="restored", chosen_at=time.time(), previous=None, applied=[],
+                 roles={**{role: row for role, row in current["roles"].items() if role not in (*SHARED, OPTIONAL)}, **previous["roles"]})
     if "alternates" in previous:
         value["alternates"] = previous["alternates"]
     else:
@@ -516,102 +557,88 @@ def undo():
     return store(value)
 
 
+def efficient(kind, value, providers):
+    """The best value for each difficulty across the subscriptions, without repeating the standard choice."""
+    def options(level):
+        rows = [value.get("roles", {}).get(name(kind, level, host)) for host in SUFFIX]
+        rows += value.get("alternates", {}).get(name(kind, level, "claude"), [])
+        rows = [row for row in rows if row and row["provider"] in providers]
+        return [row for row in rows if not row.get("below")] or rows
+    rows = options("standard")
+    standard = best_value(rows) if rows else None
+    result = {}
+    for level in LEVELS:
+        found = options(level)
+        rows = found
+        if standard and level != "standard":
+            rows = [row for row in found if not same(row, standard) and (
+                row["cost_per_task_usd"] < standard["cost_per_task_usd"] if level == "simple"
+                else row["index"] != standard["index"] or row["score"] >= standard["score"])]
+        # A repeated choice keeps this level's own mark, because it may be below this floor.
+        repeated = next((row for row in found if same(row, standard)), standard)
+        result[level] = standard if level == "standard" else best_value(rows) if rows else repeated
+    return result
+
+
 def advise(kind, level, host, blocked=()):
-    """Say which model is enough for this kind and difficulty, and what changes if the difficulty was misjudged."""
+    """Name the most efficient model for this kind and difficulty, and what changes if the difficulty was misjudged."""
     value = selection()
-    providers = set(subscriptions()) - set(blocked)
-    roles = {role: row for role, row in value.get("roles", {}).items() if row["provider"] in providers}
-    alternatives = value.get("alternates", {}) if "opencode" in providers else {}
-    other = "codex" if host == "claude" else "claude"
-    client = {"claude": "Claude Code", "codex": "Codex"}[other]
+    choices = efficient(kind, value, set(subscriptions()) - set(blocked))
+    row = choices[level]
+    if not row:
+        return None
 
     def description(row):
-        return f'{row["model"]} at effort {row["effort"] or "default"}'
-
-    def pick(level):
-        own, elsewhere = roles.get(name(kind, level, host)), roles.get(name(kind, level, other))
-        go = next(iter(alternatives.get(name(kind, level, "claude"), [])), None)
-        if own:
-            return description(own), own, elsewhere, go
-        if elsewhere:
-            return f"{client} with {description(elsewhere)}", own, elsewhere, go
-        if go:
-            return f"OpenCode with {description(go)}" + (" (below the usual quality floor)" if go["below"] else ""), own, elsewhere, go
-        return None, own, elsewhere, go
-    text, own, elsewhere, go = pick(level)
-    if not text:
-        # No client has a choice for this level, for example because it was not measured yet.
-        text, own, elsewhere, go = pick("standard")
-    if not text:
-        return None
-    result = text if go and go["below"] and not (own or elsewhere) else f"{text} is enough"
-    if own and elsewhere and elsewhere["cost_per_task_usd"] * 2 < own["cost_per_task_usd"]:
-        result += f"; {client} with {description(elsewhere)} costs less than half"
-    if go and not go["below"] and (own or elsewhere) and go["cost_per_task_usd"] * 2 < min(
-            row["cost_per_task_usd"] for row in (own, elsewhere) if row):
-        result += f"; OpenCode with {description(go)} costs less than half"
-    choices = {}
-    for item in LEVELS:
-        choice = pick(item)[0]
-        if item != level and choice not in (None, text):
-            choices.setdefault(choice, []).append(item)
-    others = [f"{' or '.join(items)}, {choice}" for choice, items in choices.items()]
+        client = "" if row["provider"] == host else {"claude": "Claude Code with ", "codex": "Codex with ", "opencode": "OpenCode with "}[row["provider"]]
+        return (f'{client}{row["model"]} at effort {row["effort"] or "default"}'
+                + (" (below the usual quality floor)" if row.get("below") else ""))
+    text = description(row)
+    result = text if row.get("below") else f"{text} is enough"
+    own = value.get("roles", {}).get(name(kind, level, host))
+    if own and row["provider"] != host and host not in blocked:
+        result += f"; in this client, {description(own)}"
+    others = [f"{item}, {description(choices[item])}" for item in LEVELS if item != level and not same(choices[item], row)]
     return result + (f". If you judge it differently: {'; '.join(others)}" if others else "")
 
 
 def table():
-    """The automatic choice per kind of work and difficulty, for people."""
+    """The most efficient choice per kind of work and difficulty, across the subscriptions, for people."""
     value = selection()
     providers = subscriptions()
-    # Show what really runs: a lane whose usual client is not subscribed goes to the next one in its chain.
-    roles = {role: row for role, row in value.get("roles", {}).items() if row["provider"] in providers}
-    for role in (*IMPLEMENTERS, *REVIEWERS):
-        lead = next(iter(ordered(role, value, providers)), None)
-        if role not in roles and lead:
-            roles[role] = lead
-    review = {"claude": "second-opinion", "codex": "second-opinion-claude"}
 
-    def format_cell(row, index):
+    def lead(role):
+        return next(iter(ordered(role, value, providers)), None)
+
+    def own(role):
+        row = value.get("roles", {}).get(role)
+        return row if row and row["provider"] in providers else None
+
+    def cell(row, standard=None, index=None):
+        if not row:
+            return "—"
+        if standard and same(row, standard):
+            return "as Standard" + (" (weak)" if row.get("below") and not standard.get("below") else "")
         mark = "*" if index and row.get("index") != index else ""
-        weak = " (weak)" if row.get("below") else ""
-        return f'{label(row)} ${row["cost_per_task_usd"]:.2f}{mark}{weak}'
+        return (("OpenCode " if row["provider"] == "opencode" else "") + f'{label(row)} ${row["cost_per_task_usd"]:.2f}{mark}'
+                + (" (weak)" if row.get("below") else ""))
 
-    def basis(row):
-        return ("coding + general" if "coding" in row else row.get("index", "general")) + " index"
-
-    def section(host, title):
-        client = "Codex" if host == "claude" else "Claude Code"
-
-        def cell(role, elsewhere=None, index=None):
-            row = roles.get(role)
-            if not row:
-                return f"use {client}" if roles.get(elsewhere) else "—"
-            return ("OpenCode " if row["provider"] == "opencode" else "") + format_cell(row, index)
-        security = cell("escalation" if host == "claude" else "complex")
-        lines = [(title, "Simple", "Standard", "Complex", "Judged by"),
-                 ("Code", cell("routine-simple"), cell("routine"), cell("complex"), basis(roles.get("routine", {}))),
-                 ("Code: security, failed twice", security, security, security, basis(roles.get("escalation", {}))),
-                 ("Final review", *[cell(review[host])] * 2, cell(review[host] + "-complex"), basis(roles.get(review[host], {})))]
-        other = "codex" if host == "claude" else "claude"
-        lines += [(kind.capitalize(), *(cell(name(kind, level, host), name(kind, level, other), index) for level in LEVELS),
-                   f"{index} index") for kind, index in subjects]
-        return lines
-
-    subjects = [(kind, "general" if field == "intelligence" else field) for kind, (field, _) in KINDS.items()]
-    sections = [section(host, title) for host, title in (("claude", "In Claude Code"), ("codex", "In Codex")) if host in providers]
-    if "opencode" in providers:
-        go = {role: row for role, rows in value.get("alternates", {}).items() for row in rows
-              if row["provider"] == "opencode" and not (row["below"] and role in STRICT)}
-        def cell(role, index=None):
-            return format_cell(go[role], index) if role in go else "—"
-        sections.append([("In OpenCode Go", "Simple", "Standard", "Complex", "Judged by"),
-                         ("Code", *(cell(role) for role in IMPLEMENTERS), basis(go.get("routine", {}))),
-                         ("Code: security, failed twice", "—", "—", "—", "—"),
-                         ("Final review", *[cell("second-opinion")] * 2, cell("second-opinion-complex"), basis(go.get("second-opinion", {}))),
-                         *((kind.capitalize(), *(cell(name(kind, level, "claude"), index) for level in LEVELS), f"{index} index")
-                           for kind, index in subjects)])
-    widths = [max(len(line[column]) for lines in sections for line in lines) for column in range(5)]
-    text = "\n\n".join("\n".join("  ".join(value.ljust(width) for value, width in zip(line, widths)).rstrip()
-                                 for line in lines) for lines in sections)
+    def line(title, simple, standard, hard, basis=None, index=None):
+        basis = basis or ("coding + general" if standard and "coding" in standard else "general")
+        return title, cell(simple or standard, standard, index), cell(standard, None, index), cell(hard or standard, standard, index), basis + " index"
+    lines = [("Kind of work", "Simple", "Standard", "Complex", "Judged by"), line("Code", *map(lead, IMPLEMENTERS))]
+    if "claude" in providers:
+        lines.append(line("Security, failed twice", *(own("escalation" + level) for level in ("-simple", "", "-complex"))))
+        lines.append(line("Review, in Claude Code", *map(lead, REVIEWERS)))
+    if "codex" in providers:
+        reviewers = ("second-opinion-claude-simple", "second-opinion-claude", "second-opinion-claude-complex") if "claude" in providers else ()
+        lines.append(line("Review, in Codex", *(map(own, reviewers) if reviewers else map(lead, REVIEWERS))))
+    for kind, (field, _) in KINDS.items():
+        index = "general" if field == "intelligence" else field
+        found = efficient(kind, value, providers)
+        lines.append(line(kind.capitalize(), found["simple"], found["standard"], found["complex"], index, index))
+    widths = [max(len(row[column]) for row in lines) for column in range(5)]
+    text = "\n".join("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip() for row in lines)
     return (text + ("\n\n* Not tested on that subject's index, so the general index decides." if "*" in text else "")
-            + ("\n\nWeak means below the usual quality floor." if " (weak)" in text else ""))
+            + ("\n\nAs Standard means that no other measured model is a better fit." if "as Standard" in text else "")
+            + ("\n\nWeak means below the usual quality floor." if " (weak)" in text else "")
+            + ("\n\nIn Codex, security changes use the complex code lane." if {"claude", "codex"} <= set(providers) else ""))

@@ -92,33 +92,49 @@ class SelectionTests(Base):
         autoselect.first_run(self.cache(row("codex", "mid", "xhigh", 55, .8)))
         self.assertEqual(self.chosen()["second-opinion"], "big/medium")
 
-    def test_later_data_only_suggests_new_models_and_update_can_be_undone(self):
+    def test_a_new_model_that_wins_is_used_at_once_and_can_be_undone(self):
         before = autoselect.first_run(self.cache())
         # A known model that becomes the winner is not a reason to interrupt.
         autoselect.first_run(self.cache(row("codex", "small", "xhigh", 49, .2)))
         self.assertEqual(autoselect.load(), before)
         self.assertEqual(autoselect.changes(catalog.read()), [])
         cache = self.cache(row("codex", "next", "low", 52, .3))
-        self.assertEqual({item["role"] for item in autoselect.changes(cache)}, {"routine", "complex"})
+        self.assertIn("routine", {item["role"] for item in autoselect.changes(cache)})
+        updated = autoselect.first_run(cache)
         key, text = autoselect.notice(cache)
-        self.assertIn("routine mid/medium → next/low (AA 52, $0.30/task)", text)
-        self.assertEqual(self.chosen()["routine"], "mid/medium")
-        with patch("builtins.print") as output:
-            self.assertEqual(a.main(["--cd", str(self.repo), "models", "--update"]), 0)
-        self.assertEqual(json.loads(output.call_args.args[0])["suggested"], [])
+        self.assertIn("models updated · routine mid/medium → next/low (AA 52, $0.30/task)", text)
+        self.assertIn("models --undo", text)
         self.assertEqual(self.chosen()["routine"], "next/low")
-        autoselect.undo()
+        # The same data changes nothing more and keeps the undo point.
+        self.assertEqual(autoselect.first_run(cache), updated)
+        with patch("builtins.print") as output:
+            self.assertEqual(a.main(["--cd", str(self.repo), "models", "--undo"]), 0)
+        self.assertEqual(json.loads(output.call_args.args[0])["suggested"], [])
+        self.assertEqual(self.chosen(autoselect.POLICY), {role: autoselect.label(item) for role, item in before["roles"].items()})
+        # The model that was undone does not come back with the next check.
+        autoselect.first_run(cache)
         self.assertEqual(self.chosen()["routine"], "mid/medium")
-        self.assertEqual(autoselect.changes(catalog.read()), [])
+        self.assertIsNone(autoselect.notice(cache))
         with self.assertRaises(ValueError):
             autoselect.undo()
 
-    def test_removed_model_is_suggested_for_replacement(self):
+    def test_update_never_touches_a_saved_model(self):
+        autoselect.first_run(self.cache())
+        path = self.work / "claude/settings.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(pluginConfigs={"arch-advisor@arch-advisor": dict(options=dict(routine_model="pinned"))})))
+        autoselect.first_run(self.cache(row("codex", "next", "low", 52, .3)))
+        self.assertEqual(self.chosen()["routine"], "next/low")
+        self.assertEqual(a.current(self.repo, "claude", "routine")["model"], "pinned")
+
+    def test_removed_model_is_replaced(self):
         autoselect.first_run(self.cache())
         cache = self.cache(row("codex", "small", "xhigh", 49, .9))
         cache["benchmark"]["rows"] = [item for item in cache["benchmark"]["rows"] if item["option"]["model"] != "mid"]
         del cache["accounts"]["codex"]["models"]["mid"]
         self.assertEqual(autoselect.changes(cache)[0]["to"]["model"], "small")
+        autoselect.first_run(cache)
+        self.assertEqual(self.chosen()["routine"], "small/xhigh")
 
     def test_notice_is_shown_once_per_choice(self):
         autoselect.first_run(self.cache())
@@ -131,7 +147,7 @@ class SelectionTests(Base):
                 self.assertEqual(schedule.call_count, 2)
             (self.work / "state/selection-notices.json").unlink()
 
-    def test_collection_off_still_suggests_new_models_without_a_database(self):
+    def test_collection_off_still_updates_models_without_a_database(self):
         autoselect.first_run(self.cache())
         event = dict(session_id="s", cwd=str(self.repo), hook_event_name="UserPromptSubmit", prompt="olá", turn_id="1")
         with patch.dict(os.environ, ARCH_ADVISOR_REFRESH="1", ARCH_ADVISOR_TELEMETRY="0"), patch.object(catalog, "schedule"):
@@ -230,7 +246,7 @@ class ReviewRegressionTests(Base):
         cache["status"]["claude"] = "unavailable"
         self.store(cache)
         autoselect.update()
-        self.assertEqual(self.chosen(), dict(before, routine="next/low", complex="next/low"))
+        self.assertEqual(self.chosen(), dict(before, routine="next/low", complex="big/medium"))
         self.assertEqual(autoselect.changes(self.cache(row("codex", "next", "low", 52, .3))), [])
 
     def test_second_update_keeps_the_undo_point(self):
@@ -246,10 +262,11 @@ class ReviewRegressionTests(Base):
         cache = self.cache()
         del cache["accounts"]["claude"]["models"]["claude-opus-9"]
         lost = {item["role"]: item["to"] for item in autoselect.changes(cache)}
-        self.assertEqual(lost, {"escalation": None, "second-opinion-claude": None, "planning": None})
-        self.assertIn("second-opinion-claude, escalation, planning claude-opus-9/low → no longer available", autoselect.notice(cache)[1])
+        self.assertLessEqual({"escalation", "second-opinion-claude", "planning"}, lost.keys())
+        self.assertEqual(set(lost.values()), {None})
         self.store(cache)
-        autoselect.update()
+        autoselect.first_run(cache)
+        self.assertRegex(autoselect.notice(cache)[1], r"second-opinion-claude, escalation, .*claude-opus-9/low → no longer available")
         self.assertNotIn("escalation", self.chosen())
         self.assertEqual(self.chosen()["documents"], "claude-sonnet-9/low")
         cache = self.cache(row("codex", "small", "xhigh", 49, .9))
@@ -373,13 +390,14 @@ class KindTests(Base):
         with patch.object(r, "fetch_text", side_effect=r.RecommendationError("offline")):
             self.assertEqual(catalog.coding(entries, found), found)
 
-    def test_older_selection_gains_kinds_without_changing_a_choice_and_stays_readable(self):
+    def test_older_selection_is_chosen_again_once_and_stays_readable(self):
         cache = self.kinds()
         autoselect.first_run(cache)
         path = autoselect.path()
         old = json.loads(path.read_text())
         self.assertEqual(set(old["roles"]), set(autoselect.SHARED))
-        del old["policy"], old["tasks"]
+        self.assertFalse(set(autoselect.EXTRA) & {role for part in ("roles", "tasks", "levels", "alternates") for role in old[part]})
+        del old["rules"], old["tasks"], old["extra"]
         old["roles"]["routine"].update(model="big", effort="medium")
         path.write_text(json.dumps(old))
         stale = json.loads(json.dumps(cache))
@@ -387,6 +405,10 @@ class KindTests(Base):
         self.assertTrue(catalog.due(stale))
         autoselect.first_run(stale)
         self.assertNotIn("planning", autoselect.load()["roles"])
+        autoselect.first_run(cache)
+        self.assertEqual(self.chosen()["routine"], "mid/medium")
+        self.assertIn("routine big/medium → mid/medium", autoselect.notice(cache)[1])
+        autoselect.undo()
         autoselect.first_run(cache)
         self.assertEqual(self.chosen()["routine"], "big/medium")
         self.assertEqual(self.chosen(["planning"]), {"planning": "claude-opus-9/low"})
@@ -403,20 +425,21 @@ class KindTests(Base):
 
     def test_notice_joins_kinds_that_share_a_change(self):
         autoselect.first_run(self.kinds())
-        text = autoselect.notice(self.kinds(row("codex", "next", "low", 52, .3)))[1]
-        self.assertIn("complex, analysis-codex, documents-codex", text)
+        cache = self.kinds(row("codex", "next", "low", 52, .3))
+        autoselect.first_run(cache)
+        text = autoselect.notice(cache)[1]
+        self.assertIn("analysis-codex, documents-codex, finance-codex +4 mid/high → next/low", text)
         self.assertEqual(text.count("next/low"), 2)
 
-    def test_table_lists_every_kind_for_both_clients(self):
+    def test_one_table_lists_every_kind_with_the_best_of_all_subscriptions(self):
         autoselect.first_run(self.kinds())
         with patch("builtins.print") as output:
             self.assertEqual(a.main(["--cd", str(self.repo), "models", "--table"]), 0)
         text = output.call_args.args[0]
-        self.assertEqual(len(text.splitlines()), 2 * (4 + len(autoselect.KINDS)) + 3)
-        self.assertRegex(text, r"Legal +— +claude-opus-9/low \$1\.40\* +— +legal index")
-        self.assertRegex(text, r"Analysis +— +claude-opus-9/low \$1\.40 +— +general index")
-        self.assertRegex(text, r"Analysis +— +mid/high \$0\.70 +— +general index")
-        self.assertRegex(text, r"Planning +— +use Claude Code +— +general index")
+        self.assertEqual(len(text.split("\n\n")[0].splitlines()), 5 + len(autoselect.KINDS))
+        self.assertRegex(text, r"Legal +as Standard +mid/high \$0\.70\* +as Standard +legal index")
+        self.assertRegex(text, r"Analysis +as Standard +mid/high \$0\.70 +as Standard +general index")
+        self.assertRegex(text, r"Planning +as Standard +claude-opus-9/low \$1\.40 +as Standard +general index")
 
 
 class DifficultyTests(Base):
@@ -453,11 +476,37 @@ class DifficultyTests(Base):
         cheap, near, better, far = ("low", 49, .74), ("medium", 54, 1.42), ("high", 59, 1.44), ("xhigh", 61, 2.2)
         # 1% more for five points is taken; the complex level is a real step up.
         self.assertEqual(planning(cheap, near, better, far), ["low", "high", "xhigh"])
-        # One point more, or more than twice the cost, is not worth it.
-        self.assertEqual(planning(cheap, near, better, ("xhigh", 60, 2.2)), ["low", "high", "high"])
-        self.assertEqual(planning(cheap, near, better, ("xhigh", 62, 3.5)), ["low", "high", "high"])
+        # Without a clear gain at a fair price, any gain is better than a repeated choice, up to five times the cost.
+        self.assertEqual(planning(cheap, near, better, ("xhigh", 60, 2.2)), ["low", "high", "xhigh"])
+        self.assertEqual(planning(cheap, near, better, ("xhigh", 62, 3.5)), ["low", "high", "xhigh"])
+        self.assertEqual(planning(cheap, near, better, ("xhigh", 62, 7.5)), ["low", "high", "high"])
+        self.assertEqual(planning(cheap, near, better, ("xhigh", 59, 1.8)), ["low", "high", "high"])
         # A complex floor that the standard choice misses is still reached, whatever it costs.
         self.assertEqual(planning(cheap, near, ("high", 59, 3.5)), ["low", "medium", "high"])
+
+    def test_code_security_and_review_have_three_different_choices(self):
+        cache = self.levels()
+        extra = [row("claude", "claude-sonnet-9", "medium", 49, .8), row("claude", "claude-opus-9", "high", 61, 2.2), row("codex", "big", "xhigh", 60, 3)]
+        cache["benchmark"]["rows"] += extra
+        for item in extra:
+            cache["accounts"][item["option"]["provider"]]["models"][item["option"]["model"]].append(item["option"]["effort"])
+        catalog.atomic_write(catalog.state_dir() / "catalog.json", json.dumps(cache).encode())
+        autoselect.first_run(cache)
+        self.assertNotIn("as Standard", "\n".join(autoselect.table().splitlines()[1:5]))
+        expected = {"escalation": ["claude-sonnet-9/medium", "claude-opus-9/low", "claude-opus-9/high"],
+                    "second-opinion": ["claude-sonnet-9/medium", "big/medium", "big/xhigh"]}
+        for level, security, review in zip(autoselect.LEVELS, *expected.values()):
+            with patch.dict(os.environ, ARCH_ADVISOR_DIFFICULTY=level):
+                self.assertEqual(autoselect.label(autoselect.option("escalation")), security)
+                self.assertEqual(autoselect.label(autoselect.chain("second-opinion")[0]), review)
+        def hint(prompt):
+            return routing.hint("claude", dict(cwd=str(self.repo), prompt=prompt, hook_event_name="UserPromptSubmit"))
+        text = hint("implementa o login com autenticação")
+        self.assertIn("with model opus and effort low (standard; if you judge it differently: simple, model sonnet and effort medium; complex, model opus and effort high)", text)
+        self.assertIn("with model opus and effort high (complex", hint("implementa a migração da autenticação"))
+        self.assertIn("with model opus and effort high (complex", hint("tenta de novo"))
+        # The hint names what will really run, also when another subscription leads.
+        self.assertIn("second-opinion agent (claude-sonnet-9, effort medium), with `DIFFICULTY: simple`", routing.lane("claude", self.repo, "second-opinion", "simple"))
 
     def test_declared_difficulty_changes_automatic_lanes_only(self):
         autoselect.first_run(self.levels())
@@ -478,7 +527,7 @@ class DifficultyTests(Base):
         output = subprocess.run([*packaged, "--difficulty", "simple"], text=True, capture_output=True, check=True)
         self.assertIn("MODEL_CONFIGURED: pinned", output.stdout)
 
-    def test_selection_without_levels_gains_them_and_older_versions_can_still_read_it(self):
+    def test_selection_without_levels_gains_them(self):
         cache = self.levels()
         autoselect.first_run(cache)
         old = json.loads(autoselect.path().read_text())
@@ -527,7 +576,7 @@ class DifficultyTests(Base):
                 ("prepare a short-term forecast", "complex"), ("prepare a small business valuation", "complex"),
                 ("resumo rápido dos riscos da fusão", "complex"), ("analisa este contrato", "standard"), ("prepara o orçamento de 2027", "standard"),
                 ("prepara a negociação do contrato", "complex"), ("prepara um modelo financeiro com três cenários", "complex"),
-                ("resume os riscos desta aquisição", "complex"), ("review the auth migration", "complex")):
+                ("resume os riscos desta aquisição", "complex"), ("faz review da arquitetura", "complex"), ("desenha a arquitectura", "complex"), ("review the auth migration", "complex")):
             self.assertEqual(routing.depth(prompt), expected, prompt)
         with patch.dict(os.environ, ARCH_ADVISOR_DIFFICULTY="complex"):
             self.assertEqual(routing.depth("resume este contrato"), "complex")
@@ -538,7 +587,13 @@ class DifficultyTests(Base):
             return routing.hint(host, dict(cwd=str(self.repo), prompt=prompt, hook_event_name="UserPromptSubmit"))
         text = hint("prepara um modelo financeiro com três cenários")
         self.assertIn("complex finance → claude-opus-9 at effort low is enough", text)
-        self.assertIn("If you judge it differently: simple or standard, claude-sonnet-9 at effort low", text)
+        for host in ("claude", "codex"):
+            logged = hint("prepara um modelo financeiro com três cenários", host)
+            self.assertIn("this line delegates nothing", logged)
+            self.assertIn("Arch Advisor log: complex finance → would delegate to", logged)
+            self.assertIn("Arch Advisor log: complex finance → would stay here", logged)
+        self.assertNotIn("Arch Advisor log", hint("investiga este deadlock"))
+        self.assertIn("If you judge it differently: simple, Codex with tiny at effort high; standard, claude-sonnet-9 at effort low", text)
         self.assertIn("complex finance → Claude Code with claude-opus-9 at effort low is enough", hint("prepara um modelo financeiro", "codex"))
         self.assertIn("implementer-routine agent (tiny, effort high), with `DIFFICULTY: simple`", hint("corrige a gralha em todos os ficheiros"))
         self.assertIn("`advisor.py run routine` (tiny, effort high), with `--difficulty simple`", hint("corrige a gralha em todos os ficheiros", "codex"))
@@ -579,17 +634,13 @@ class RoutingTests(Base):
                 ("obrigado", None, None), ("faz", None, None)):
             self.assertEqual((routing.kind(prompt, False), routing.kind(prompt, True)), (outside, inside), prompt)
 
-    def test_hint_names_the_other_client_only_when_much_cheaper(self):
+    def test_hint_names_the_most_efficient_client_first(self):
         cache = self.cache()
         cache["benchmark"]["thresholds"]["analysis"] = dict(min_percentile=75, min_intelligence=51)
         autoselect.first_run(cache)
         prompt = "compara estas duas ferramentas"
-        self.assertIn("claude-opus-9 at effort low is enough.", self.hint(prompt, cwd=str(self.work)))
-        for item in cache["benchmark"]["rows"]:
-            if item["option"] == dict(provider="codex", model="mid", effort="high"):
-                item["cost_per_task_usd"] = .6
-        autoselect.save(cache, "updated")
-        self.assertIn("Codex with mid at effort high costs less than half", self.hint(prompt, cwd=str(self.work)))
+        self.assertIn("standard analysis → Codex with mid at effort high is enough; in this client, claude-opus-9 at effort low.",
+                      self.hint(prompt, cwd=str(self.work)))
         self.assertIn("mid at effort high is enough.", self.hint(prompt, "codex", cwd=str(self.work)))
 
     def test_only_a_real_repository_counts(self):

@@ -30,9 +30,9 @@ decide from this table.
 | Settled implementation | `routine` lane | Clean context at a lower price |
 | Hard debugging, wide refactor | `complex` lane | Same model family, more effort |
 | Failed twice, or security-sensitive | `complex` lane, then `opinion` | This package has no Claude implementer |
-| Final review | `second-opinion` lane; `--difficulty complex` for architecture, security or migrations | A clean context, and a different model from the writer when one qualifies |
+| Final review | `second-opinion` lane; `--difficulty complex` for architecture, security or migrations; `simple` only for small changes | A clean context, and a different model from the writer when one qualifies |
 | Running tests | Whoever wrote the code | It already has the context |
-| Documents, research, finance, legal and other subjects | A new session if the subject is new | Each subject and difficulty has its own model; see `models --table` |
+| Documents, research, finance, legal and other subjects | Current session, with the `Arch Advisor log:` line the hook asks for | Delegation by subject is in log mode; each subject and difficulty has its own model, see `models --table` |
 
 Models and efforts are not listed here because they change. The first run picks them
 from the account catalog and Artificial Analysis; `advisor.py adaptive models` shows them.

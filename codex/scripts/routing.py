@@ -70,7 +70,7 @@ DEEP = re.compile(r"\b(?:complex[oa]?s?|complicad[oa]s?|detalhad[oa]s?|detailed|
                   r"modelos? financeiros?|financial models?|plano de negocios?|business (?:plan|case)|valuation|cenarios?|"
                   r"scenarios?|plurianua(?:l|is)|multi-?year|estrateg\w+|strateg\w+|parecer|legal opinion|compliance|"
                   r"precos de transferencia|transfer pricing|previs(?:ao|oes)|forecasts?|ensaios? clinicos?|clinical trials?|"
-                  r"arquitect?ura|architecture|migrac(?:ao|oes)|migrations?)\b")
+                  r"arquitec?tura|architecture|migrac(?:ao|oes)|migrations?)\b")
 LIGHT = re.compile(r"\b(?:resume|resumir|summari[sz]e|traduz(?:ir)?|translate|emails?|comunicados?|lembretes?|extrai[r]?|extract)\b")
 # A simple change is worth a lane only when it is repeated in many places.
 WIDE = re.compile(r"\b(?:(?:todos|todas) (?:os|as)|em todo|all (?:the )?(?:files|usages|occurrences|modules|places)|everywhere|"
@@ -82,12 +82,13 @@ def subject(text, default):
     return next((name for name, words in SUBJECTS if re.search(rf"\b(?:{words})\b", text)), default)
 
 
-def depth(prompt):
+def depth(prompt, writing=False):
+    """Security makes a review complex. A security change already has its own, stronger place, so it needs another sign."""
     explicit = os.getenv("ARCH_ADVISOR_DIFFICULTY")
     if explicit in autoselect.LEVELS:
         return explicit
     text = normalized(prompt)
-    return ("complex" if DEEP.search(text) or HARD.search(text) or SECURITY.search(text)
+    return ("complex" if DEEP.search(text) or HARD.search(text) or not writing and SECURITY.search(text)
             else "simple" if EASY.search(text) or LIGHT.search(text) else "standard")
 
 
@@ -144,18 +145,21 @@ def lane(host, workspace, role, level="standard"):
             key = "2nd-advisor" if role == "second-opinion" else role
             entry = claude_config.effective(claude_config.config_path(workspace), key, workspace, context)["lanes"][key]
             provider, model, effort = "codex", entry["model"], entry["default_effort"]
+        import fallback
         blocked = limits.active()
+        automatic = (advisor.selection(advisor.effective(workspace, context, resolve=False)[0], role)[1] == autoselect.AUTO
+                     if host == "codex" else entry.get("_automatic", False))
+        key = "second-opinion-claude" if role == "second-opinion" and provider == "claude" else role
+        choices = fallback.plan(key, workspace, fallback.Choice(provider, model, effort), automatic, blocked)
         if provider in blocked or provider not in (autoselect.subscriptions() or (provider,)):
-            import fallback
-            automatic = (advisor.selection(advisor.effective(workspace, context, resolve=False)[0], role)[1] == autoselect.AUTO
-                         if host == "codex" else entry.get("_automatic", False))
-            key = "second-opinion-claude" if role == "second-opinion" and provider == "claude" else role
-            choices = fallback.plan(key, workspace, fallback.Choice(provider, model, effort), automatic, blocked)
             why = f"{provider} is exhausted until {limits.local_time(blocked[provider])}" if provider in blocked else f"no {provider} subscription"
             if choices:
                 choice = choices[0]
                 return f"{where} ({why}; {choice.provider} {choice.model or 'default model'}, effort {choice.effort or 'inherited'})"
             return f"{where} ({why}; no available lane)"
+        if choices:
+            # An automatic lane may start on another subscription.
+            provider, model, effort = choices[0].provider, choices[0].model, choices[0].effort
         return f"{where} ({model or 'client default model'}, effort {effort or 'inherited'})"
     except (OSError, ValueError, KeyError, TypeError):
         return where
@@ -173,15 +177,21 @@ def difficulty_of(level):
             os.environ["ARCH_ADVISOR_DIFFICULTY"] = before
 
 
-def escalation(host, workspace):
+def escalation(host, workspace, level="complex"):
     if host == "codex":
         return lane(host, workspace, "complex")
-    chosen = autoselect.option("escalation")
-    if not chosen:
-        return "the arch-advisor:implementer-escalation agent"
-    alias = re.match(r"claude-([a-z]+)-", chosen["model"])
-    return (f"the arch-advisor:implementer-escalation agent with model {alias.group(1) if alias else chosen['model']}"
-            + (f" and effort {chosen['effort']}" if chosen["effort"] else ""))
+
+    def settings(level):
+        with difficulty_of(level):
+            chosen = autoselect.option("escalation")
+        if not chosen:
+            return ""
+        alias = re.match(r"claude-([a-z]+)-", chosen["model"])
+        return f"model {alias.group(1) if alias else chosen['model']}" + (f" and effort {chosen['effort']}" if chosen["effort"] else "")
+    text = settings(level)
+    others = [f"{item}, {settings(item)}" for item in autoselect.LEVELS if settings(item) != text]
+    return ("the arch-advisor:implementer-escalation agent" + (f" with {text}" if text else "")
+            + (f" ({level}; if you judge it differently: {'; '.join(others)})" if others else ""))
 
 
 def hint(host, event):
@@ -216,8 +226,12 @@ def hint(host, event):
             enough = autoselect.advise(task, level, host, blocked=limits.exhausted())
             if not enough:
                 return None
-            advice = (f"{level} {task} → {enough}. If this is a new subject and this session uses a dearer model or effort, tell the user "
-                      "once that a new session costs less. Never change model or effort in this session.")
+            # Log mode: the owner reviews these lines before anything is delegated by itself.
+            advice = (f"{level} {task} → {enough}. Log mode: this line delegates nothing, so do the work here. End your final reply "
+                      f"with one line: `Arch Advisor log: {level} {task} → would delegate to <client, model, effort>` (the first "
+                      "option), or "
+                      f"`Arch Advisor log: {level} {task} → would stay here: <reason>` if the task is small, needs this conversation, "
+                      "or this session already uses that model and effort. Never change model or effort in this session.")
         elif task == "tests":
             advice = "tests → if a lane wrote the code, resume that lane with its CODEX_THREAD_ID; otherwise run them here."
         elif task == "review":
@@ -226,7 +240,7 @@ def hint(host, event):
         elif task == "repeated":
             advice = f"simple change in many places → {lane(host, workspace, 'routine', 'simple')}. A few places stay here."
         elif task == "escalation":
-            advice = f"security-sensitive change → {escalation(host, workspace)}."
+            advice = f"security-sensitive change → {escalation(host, workspace, depth(action, writing=True))}."
         elif task == "complex":
             advice = f"hard debugging or wide refactor → {lane(host, workspace, 'complex')}. A quick look stays here."
         else:
